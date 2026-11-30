@@ -180,7 +180,7 @@ fn active_admins(conn: &Connection, except: Option<i64>) -> rusqlite::Result<i64
 
 // ───────────── Befehle ─────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn auth_status(state: State<'_, AppState>) -> Result<AuthStatus> {
     let conn = state.conn.lock().map_err(|_| AppError::Invalid("Datenbank beschäftigt.".into()))?;
     let users: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
@@ -245,7 +245,7 @@ pub fn forget_remember(conn: &Connection, token: &str) {
 }
 
 /// Ersteinrichtung: legt (falls nötig) die erste Firma und das Admin-Konto an. Nur möglich, solange es noch keine Konten gibt.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn setup_admin(
     state: State<'_, AppState>,
     company: Option<String>,
@@ -287,7 +287,7 @@ pub fn setup_admin(
     start_session(&state, &conn, id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn login(state: State<'_, AppState>, username: String, password: String, remember: Option<bool>) -> Result<UserInfo> {
     let conn = state.conn.lock().map_err(|_| AppError::Invalid("Datenbank beschäftigt.".into()))?;
     let row: Option<(i64, String, bool)> = conn
@@ -361,7 +361,7 @@ pub fn display_name(conn: &Connection, id: i64) -> String {
     conn.query_row("SELECT display_name FROM users WHERE id = ?1", [id], |r| r.get(0)).unwrap_or_else(|_| "Unbekannt".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn logout(state: State<'_, AppState>) -> Result<()> {
     if let Ok(token) = std::fs::read_to_string(remember_path(&state)) {
         if let Ok(conn) = state.conn.lock() {
@@ -373,7 +373,7 @@ pub fn logout(state: State<'_, AppState>) -> Result<()> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_users(state: State<'_, AppState>) -> Result<Vec<UserInfo>> {
     need_admin(&state)?;
     let conn = state.conn.lock().map_err(|_| AppError::Invalid("Datenbank beschäftigt.".into()))?;
@@ -394,7 +394,7 @@ pub struct UserInput {
     active: bool,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_user(state: State<'_, AppState>, input: UserInput) -> Result<i64> {
     let me = need_admin(&state)?;
     let username = clean_username(&input.username)?;
@@ -462,7 +462,7 @@ pub fn save_user(state: State<'_, AppState>, input: UserInput) -> Result<i64> {
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_user(state: State<'_, AppState>, id: i64) -> Result<()> {
     let me = need_admin(&state)?;
     if id == me.user_id {
@@ -480,7 +480,7 @@ pub fn delete_user(state: State<'_, AppState>, id: i64) -> Result<()> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn change_password(state: State<'_, AppState>, old_password: String, new_password: String) -> Result<()> {
     let me = session(&state)?;
     check_password(&new_password)?;

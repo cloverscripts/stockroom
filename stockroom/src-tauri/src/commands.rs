@@ -369,7 +369,7 @@ fn materials_of(conn: &Connection, workspace_id: i64) -> Result<Vec<Material>> {
 
 // ───────────────────────── workspaces ─────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<Workspace>> {
     let me = session(&state)?;
     let conn = lock(&state)?;
@@ -404,7 +404,7 @@ fn clean_workspace_name(conn: &Connection, name: &str, except: Option<i64>) -> R
     Ok(name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn create_workspace(state: State<'_, AppState>, name: String) -> Result<i64> {
     need_admin(&state)?;
     let conn = lock(&state)?;
@@ -413,7 +413,7 @@ pub fn create_workspace(state: State<'_, AppState>, name: String) -> Result<i64>
     Ok(conn.last_insert_rowid())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rename_workspace(state: State<'_, AppState>, id: i64, name: String) -> Result<()> {
     need_admin(&state)?;
     let conn = lock(&state)?;
@@ -423,7 +423,7 @@ pub fn rename_workspace(state: State<'_, AppState>, id: i64, name: String) -> Re
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_workspace(state: State<'_, AppState>, id: i64) -> Result<()> {
     need_admin(&state)?;
     let mut conn = lock(&state)?;
@@ -448,7 +448,7 @@ pub fn delete_workspace(state: State<'_, AppState>, id: i64) -> Result<()> {
 
 // ───────────────────────── dashboard & stats ─────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_dashboard(state: State<'_, AppState>, workspace_id: i64) -> Result<Dashboard> {
     need_ws(&state, workspace_id)?;
     let conn = lock(&state)?;
@@ -495,7 +495,7 @@ pub fn get_dashboard(state: State<'_, AppState>, workspace_id: i64) -> Result<Da
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_stats(state: State<'_, AppState>, workspace_id: i64) -> Result<Stats> {
     need_ws(&state, workspace_id)?;
     let conn = lock(&state)?;
@@ -568,14 +568,14 @@ pub fn get_stats(state: State<'_, AppState>, workspace_id: i64) -> Result<Stats>
 
 // ───────────────────────── materials ─────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_materials(state: State<'_, AppState>, workspace_id: i64) -> Result<Vec<Material>> {
     need_ws(&state, workspace_id)?;
     let conn = lock(&state)?;
     materials_of(&conn, workspace_id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_material(state: State<'_, AppState>, input: MaterialInput) -> Result<i64> {
     let name = input.name.trim().to_string();
     let unit = input.unit.trim().to_string();
@@ -645,7 +645,7 @@ pub fn save_material(state: State<'_, AppState>, input: MaterialInput) -> Result
     Ok(id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_material(state: State<'_, AppState>, id: i64) -> Result<()> {
     let mut conn = lock(&state)?;
     let tx = conn.transaction()?;
@@ -671,7 +671,7 @@ pub fn delete_material(state: State<'_, AppState>, id: i64) -> Result<()> {
     Ok(())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn restock_material(state: State<'_, AppState>, id: i64, amount: f64, note: Option<String>) -> Result<()> {
     check_amount(amount, "Die Menge")?;
     let mut conn = lock(&state)?;
@@ -688,7 +688,7 @@ pub fn restock_material(state: State<'_, AppState>, id: i64, amount: f64, note: 
 }
 
 /// Set the stock to an exact counted value (e.g. after a stock-take).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn correct_stock(state: State<'_, AppState>, id: i64, quantity: f64, note: Option<String>) -> Result<()> {
     if !quantity.is_finite() || quantity < 0.0 {
         return invalid("Der Bestand darf nicht negativ sein.");
@@ -712,7 +712,7 @@ pub fn correct_stock(state: State<'_, AppState>, id: i64, quantity: f64, note: O
 
 // ───────────────────────── workers ─────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_workers(state: State<'_, AppState>, workspace_id: i64) -> Result<Vec<Worker>> {
     need_ws(&state, workspace_id)?;
     let conn = lock(&state)?;
@@ -762,7 +762,7 @@ pub fn list_workers(state: State<'_, AppState>, workspace_id: i64) -> Result<Vec
     Ok(workers)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_worker(state: State<'_, AppState>, input: WorkerInput) -> Result<i64> {
     let name = input.name.trim().to_string();
     if name.is_empty() {
@@ -822,7 +822,7 @@ pub fn save_worker(state: State<'_, AppState>, input: WorkerInput) -> Result<i64
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_worker(state: State<'_, AppState>, id: i64) -> Result<()> {
     let conn = lock(&state)?;
     need_write(&state, worker_ws(&conn, id)?)?;
@@ -870,7 +870,7 @@ fn assignment_from_row(r: &Row) -> rusqlite::Result<Assignment> {
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_assignments(
     state: State<'_, AppState>,
     workspace_id: i64,
@@ -895,7 +895,7 @@ pub fn list_assignments(
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn assign_material(
     state: State<'_, AppState>,
     material_id: i64,
@@ -957,7 +957,7 @@ fn load_open(conn: &Connection, id: i64) -> Result<Assignment> {
 }
 
 /// Worker brings (some of) the material back; it goes back into stock.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn return_assignment(state: State<'_, AppState>, id: i64, amount: f64, note: Option<String>) -> Result<()> {
     check_amount(amount, "Die Menge")?;
     let mut conn = lock(&state)?;
@@ -993,7 +993,7 @@ pub fn return_assignment(state: State<'_, AppState>, id: i64, amount: f64, note:
 }
 
 /// Worker used up whatever is left of the assignment; nothing goes back to stock.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn consume_assignment(state: State<'_, AppState>, id: i64, note: Option<String>) -> Result<()> {
     let mut conn = lock(&state)?;
     let tx = conn.transaction()?;
@@ -1015,7 +1015,7 @@ pub fn consume_assignment(state: State<'_, AppState>, id: i64, note: Option<Stri
 // ───────────────────────── Empfang & Status ─────────────────────────
 
 /// Mitarbeiter hat das ausgegebene Material erhalten ("angekommen").
-#[tauri::command]
+#[tauri::command(async)]
 pub fn confirm_received(state: State<'_, AppState>, id: i64) -> Result<()> {
     let mut conn = lock(&state)?;
     let tx = conn.transaction()?;
@@ -1034,7 +1034,7 @@ pub fn confirm_received(state: State<'_, AppState>, id: i64) -> Result<()> {
 }
 
 /// Status setzen: 'available' (verfügbar), 'working' (im Einsatz), 'absent' (abwesend).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_worker_status(state: State<'_, AppState>, id: i64, status: String, note: Option<String>) -> Result<()> {
     if !matches!(status.as_str(), "available" | "working" | "absent") {
         return invalid("Unbekannter Status.");
@@ -1055,7 +1055,7 @@ pub fn set_worker_status(state: State<'_, AppState>, id: i64, status: String, no
 // ───────────────────────── Kündigung ─────────────────────────
 
 /// Mitarbeiter kündigen / ausscheiden lassen. Verlauf bleibt erhalten.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dismiss_worker(state: State<'_, AppState>, id: i64, date: Option<String>, reason: Option<String>) -> Result<()> {
     let conn = lock(&state)?;
     need_write(&state, worker_ws(&conn, id)?)?;
@@ -1088,7 +1088,7 @@ pub fn dismiss_worker(state: State<'_, AppState>, id: i64, date: Option<String>,
 }
 
 /// Ausgeschiedenen Mitarbeiter wieder einstellen.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn rehire_worker(state: State<'_, AppState>, id: i64) -> Result<()> {
     let conn = lock(&state)?;
     need_write(&state, worker_ws(&conn, id)?)?;
@@ -1098,14 +1098,14 @@ pub fn rehire_worker(state: State<'_, AppState>, id: i64) -> Result<()> {
 
 // ───────────────────────── Einstellungen ─────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_setting(state: State<'_, AppState>, key: String) -> Result<Option<String>> {
     session(&state)?;
     let conn = lock(&state)?;
     Ok(conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_setting(state: State<'_, AppState>, key: String, value: String) -> Result<()> {
     session(&state)?;
     let conn = lock(&state)?;
@@ -1137,7 +1137,7 @@ pub struct CatalogInput {
     min_stock: Option<f64>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_catalog(state: State<'_, AppState>) -> Result<Vec<CatalogItem>> {
     session(&state)?;
     let conn = lock(&state)?;
@@ -1151,7 +1151,7 @@ pub fn list_catalog(state: State<'_, AppState>) -> Result<Vec<CatalogItem>> {
 }
 
 /// Legt eine Vorlage an oder aktualisiert sie (gleicher Name).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn save_catalog_item(state: State<'_, AppState>, input: CatalogInput) -> Result<i64> {
     need_writer(&state)?;
     let name = input.name.trim().to_string();
@@ -1176,7 +1176,7 @@ pub fn save_catalog_item(state: State<'_, AppState>, input: CatalogInput) -> Res
     Ok(conn.query_row("SELECT id FROM catalog_items WHERE name = ?1 COLLATE NOCASE", [name], |r| r.get(0))?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn delete_catalog_item(state: State<'_, AppState>, id: i64) -> Result<()> {
     need_writer(&state)?;
     let conn = lock(&state)?;
@@ -1186,7 +1186,7 @@ pub fn delete_catalog_item(state: State<'_, AppState>, id: i64) -> Result<()> {
 
 // ───────────────────────── activity & backup ─────────────────────────
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_movements(state: State<'_, AppState>, workspace_id: i64, limit: Option<i64>) -> Result<Vec<Movement>> {
     need_ws(&state, workspace_id)?;
     let conn = lock(&state)?;
@@ -1201,7 +1201,7 @@ pub struct Backup {
 }
 
 /// Writes a full copy of the database (all workspaces) to Documents.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn backup_database(app: AppHandle, state: State<'_, AppState>) -> Result<Backup> {
     session(&state)?;
     let dir = app.path().document_dir()?.join("Stockroom Sicherungen");

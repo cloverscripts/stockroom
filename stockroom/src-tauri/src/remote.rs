@@ -210,7 +210,7 @@ pub struct ChangeRequest {
     decided_by: Option<String>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn submit_request(state: State<'_, AppState>, command: String, payload: Value) -> Result<String> {
     let s = session(&state)?;
     if !WRITE_CMDS.contains(&command.as_str()) {
@@ -231,7 +231,7 @@ pub fn submit_request(state: State<'_, AppState>, command: String, payload: Valu
     Ok(summary)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_requests(state: State<'_, AppState>) -> Result<Vec<ChangeRequest>> {
     let s = session(&state)?;
     let conn = db(&state)?;
@@ -264,7 +264,7 @@ pub struct Counts {
     joins: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn request_counts(state: State<'_, AppState>) -> Result<Counts> {
     let s = session(&state)?;
     let conn = db(&state)?;
@@ -278,7 +278,7 @@ pub fn request_counts(state: State<'_, AppState>) -> Result<Counts> {
 }
 
 /// Admin entscheidet über eine Änderungsanfrage. Bei „Annehmen“ wird die Änderung ausgeführt.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn decide_request(app: AppHandle, state: State<'_, AppState>, id: i64, accept: bool, reason: Option<String>) -> Result<()> {
     let me = need_admin(&state)?;
     let (command, payload, admin_name) = {
@@ -338,7 +338,7 @@ fn invite_string(code: &str) -> String {
     format!("{}:{}/{}", local_ip(), PORT, code)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_invites(state: State<'_, AppState>) -> Result<Vec<Invite>> {
     need_admin(&state)?;
     let conn = db(&state)?;
@@ -362,7 +362,7 @@ pub fn list_invites(state: State<'_, AppState>) -> Result<Vec<Invite>> {
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn new_invite(state: State<'_, AppState>, workspace_id: i64) -> Result<()> {
     need_admin(&state)?;
     let conn = db(&state)?;
@@ -383,7 +383,7 @@ pub struct JoinRequest {
     created_at: String,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_join_requests(state: State<'_, AppState>) -> Result<Vec<JoinRequest>> {
     need_admin(&state)?;
     let conn = db(&state)?;
@@ -395,7 +395,7 @@ pub fn list_join_requests(state: State<'_, AppState>) -> Result<Vec<JoinRequest>
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn decide_join(state: State<'_, AppState>, id: i64, accept: bool, role: Option<String>) -> Result<()> {
     need_admin(&state)?;
     let role = role.unwrap_or_else(|| "viewer".into());
@@ -592,7 +592,7 @@ pub struct NetworkStatus {
     port: u16,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn network_status(app: AppHandle, state: State<'_, AppState>) -> Result<NetworkStatus> {
     need_admin(&state)?;
     let enabled = {
@@ -603,7 +603,7 @@ pub fn network_status(app: AppHandle, state: State<'_, AppState>) -> Result<Netw
     Ok(NetworkStatus { enabled, running, ip: local_ip(), port: PORT })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn network_set(app: AppHandle, state: State<'_, AppState>, enabled: bool) -> Result<()> {
     need_admin(&state)?;
     {
@@ -677,13 +677,13 @@ fn post(host: &str, path: &str, body: Value) -> Result<Value> {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn client_config(state: State<'_, AppState>) -> Result<ClientConfig> {
     Ok(read_cfg(&state))
 }
 
 /// Einladungscode z. B. „192.168.178.20:47800/K7Q2-M9XP“.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn join_company(state: State<'_, AppState>, invite: String, display_name: String, username: String, password: String) -> Result<ClientConfig> {
     let invite = invite.trim().replace(' ', "");
     let (host, code) = invite
@@ -703,7 +703,7 @@ pub fn join_company(state: State<'_, AppState>, invite: String, display_name: St
     Ok(c)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn join_status(state: State<'_, AppState>) -> Result<String> {
     let mut c = read_cfg(&state);
     if c.mode != "pending" {
@@ -718,7 +718,7 @@ pub fn join_status(state: State<'_, AppState>) -> Result<String> {
     Ok(status)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn client_reset(state: State<'_, AppState>) -> Result<()> {
     let _ = std::fs::remove_file(cfg_path(&state));
     if let Ok(mut t) = state.client_token.lock() {
@@ -728,7 +728,7 @@ pub fn client_reset(state: State<'_, AppState>) -> Result<()> {
 }
 
 /// Leitet einen Befehl an den Admin-PC weiter (Mitarbeiter-PC im Netzwerkmodus).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remote_call(state: State<'_, AppState>, cmd: String, args: Option<Value>) -> Result<Value> {
     let c = read_cfg(&state);
     if c.mode != "remote" {
@@ -762,7 +762,7 @@ pub fn remote_call(state: State<'_, AppState>, cmd: String, args: Option<Value>)
 }
 
 /// Mitarbeiter-PC beim Start: mit gemerkter Anmeldung automatisch einloggen (sonst null).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remote_resume(state: State<'_, AppState>) -> Result<Value> {
     let mut c = read_cfg(&state);
     if c.mode != "remote" || c.remember_token.is_empty() {

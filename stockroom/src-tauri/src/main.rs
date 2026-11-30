@@ -25,6 +25,27 @@ pub struct AppState {
     pub data_dir: PathBuf,
 }
 
+/// Real fullscreen toggle (async = off the main thread, avoids the Windows deadlock).
+/// After switching, the cursor is hidden/shown and the webview refocused so Windows
+/// redraws the cursor instead of leaving a frozen image.
+#[tauri::command]
+async fn toggle_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String> {
+    let e = |e: tauri::Error| e.to_string();
+    let on = !window.is_fullscreen().map_err(e)?;
+    if on {
+        window.set_decorations(false).map_err(e)?;
+        window.set_fullscreen(true).map_err(e)?;
+    } else {
+        window.set_fullscreen(false).map_err(e)?;
+        window.set_decorations(true).map_err(e)?;
+    }
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let _ = window.set_cursor_visible(false);
+    let _ = window.set_cursor_visible(true);
+    let _ = window.set_focus();
+    Ok(on)
+}
+
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
@@ -43,6 +64,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            toggle_fullscreen,
             auth::auth_status,
             auth::setup_admin,
             auth::login,

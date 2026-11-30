@@ -1907,3 +1907,15 @@
   }
   boot();
 })();
+
+// F11: real fullscreen via async Rust command (see toggle_fullscreen in main.rs).
+document.addEventListener('keydown', async (e) => {
+  if (e.key !== 'F11') return;
+  e.preventDefault();
+  try {
+    const core = window.__TAURI__ && window.__TAURI__.core;
+    if (core) { await core.invoke('toggle_fullscreen'); return; }
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch (err) { console.warn('fullscreen failed', err); }
+});
