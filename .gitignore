@@ -1,0 +1,19 @@
+# Build-Ausgaben (werden mit cargo neu erzeugt)
+stockroom/src-tauri/target/
+stockroom/src-tauri/gen/
+stockroom/release/
+*.exe
+
+# Screenshots können echte Namen, Telefonnummern und E-Mails enthalten
+*.png
+!stockroom/src-tauri/icons/*.png
+
+# Lokale Daten / Einstellungen
+*.db
+*.db-wal
+*.db-shm
+anmeldung.key
+verbindung.json
+.claude/
+.vscode/
+Thumbs.db

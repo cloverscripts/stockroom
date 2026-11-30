@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stockroom</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="splash" id="splash" aria-live="polite">
+    <div class="splash-in">
+      <span class="wordmark">STOCKROOM</span>
+      <div class="meter thick"><i id="splashBar" style="transform:scaleX(0)"></i></div>
+      <div class="splash-step"><span id="splashStep">Wird gestartet …</span><span id="splashTime">0,00 s</span></div>
+    </div>
+  </div>
+
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="mark" aria-hidden="true"><i></i><i></i><i></i></div>
+        <span class="wordmark">STOCKROOM</span>
+      </div>
+
+      <div class="ws" id="wsBox">
+        <button class="ws-btn" id="wsBtn" aria-haspopup="menu" aria-expanded="false" aria-label="Firma wechseln"></button>
+        <div class="ws-menu" id="wsMenu" role="menu" hidden></div>
+      </div>
+
+      <nav class="nav" id="nav" aria-label="Hauptmenü">
+        <span class="nav-ind" id="navInd" aria-hidden="true"></span>
+        <button class="nav-item" data-view="dashboard"><span class="n">01</span>Übersicht</button>
+        <button class="nav-item" data-view="materials"><span class="n">02</span>Material<span class="nav-badge" id="lowBadge" hidden></span></button>
+        <button class="nav-item" data-view="workers"><span class="n">03</span>Mitarbeiter</button>
+        <button class="nav-item" data-view="worktree"><span class="n">04</span>Worktree</button>
+        <button class="nav-item" data-view="assignments"><span class="n">05</span>Ausgaben</button>
+        <button class="nav-item" data-view="stats"><span class="n">06</span>Statistik</button>
+        <button class="nav-item" data-view="activity"><span class="n">07</span>Verlauf</button>
+        <button class="nav-item admin-only" data-view="users"><span class="n">08</span>Benutzer</button>
+        <button class="nav-item" data-view="requests"><span class="n">09</span>Anfragen<span class="nav-badge" id="reqBadge" hidden></span></button>
+      </nav>
+
+      <div class="side-foot">
+        <button class="nav-item" id="backupBtn"><i data-icon="download"></i>Daten sichern</button>
+        <button class="nav-item" id="introBtn"><i data-icon="play"></i>Einführung</button>
+        <div class="me" id="meBox"></div>
+        <div class="mode" id="modeLabel"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="loader" id="loader"><i id="loaderBar"></i></div>
+      <div class="loader-time" id="loaderTime"></div>
+      <header class="topbar">
+        <div>
+          <div class="kicker" id="kicker"></div>
+          <h1 id="title">Übersicht</h1>
+        </div>
+        <div class="actions" id="actions"></div>
+      </header>
+      <section id="view" class="view"></section>
+    </main>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <div class="tip" id="tip" role="tooltip"></div>
+
+  <script src="api.js"></script>
+  <script src="motion.js"></script>
+  <script src="charts.js"></script>
+  <script src="catalog.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

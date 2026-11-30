@@ -1,0 +1,102 @@
+// Hide the console window on Windows in release builds.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod auth;
+mod commands;
+mod db;
+mod error;
+mod remote;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use tauri::Manager;
+
+pub struct AppState {
+    pub conn: Mutex<rusqlite::Connection>,
+    /// The signed-in account on THIS PC (None = logged out). Every data command checks it.
+    pub session: Mutex<Option<auth::Session>>,
+    /// Admin-PC: angemeldete Mitarbeiter-PCs (Token → Sitzung).
+    pub remote_tokens: Mutex<HashMap<String, auth::Session>>,
+    /// Admin-PC: laufende Netzwerk-Freigabe.
+    pub server: Mutex<Option<Arc<tiny_http::Server>>>,
+    /// Mitarbeiter-PC: Anmeldetoken beim Admin-PC.
+    pub client_token: Mutex<Option<String>>,
+    pub data_dir: PathBuf,
+}
+
+fn main() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            std::fs::create_dir_all(&dir)?;
+            let conn = db::open(&dir.join("stockroom.db"))?;
+            app.manage(AppState {
+                conn: Mutex::new(conn),
+                session: Mutex::new(None),
+                remote_tokens: Mutex::new(HashMap::new()),
+                server: Mutex::new(None),
+                client_token: Mutex::new(None),
+                data_dir: dir,
+            });
+            remote::autostart(app.handle());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            auth::auth_status,
+            auth::setup_admin,
+            auth::login,
+            auth::logout,
+            auth::list_users,
+            auth::save_user,
+            auth::delete_user,
+            auth::change_password,
+            remote::submit_request,
+            remote::list_requests,
+            remote::request_counts,
+            remote::decide_request,
+            remote::list_invites,
+            remote::new_invite,
+            remote::list_join_requests,
+            remote::decide_join,
+            remote::network_status,
+            remote::network_set,
+            remote::client_config,
+            remote::join_company,
+            remote::join_status,
+            remote::client_reset,
+            remote::remote_call,
+            remote::remote_resume,
+            commands::list_workspaces,
+            commands::create_workspace,
+            commands::rename_workspace,
+            commands::delete_workspace,
+            commands::get_dashboard,
+            commands::get_stats,
+            commands::list_materials,
+            commands::save_material,
+            commands::delete_material,
+            commands::restock_material,
+            commands::correct_stock,
+            commands::list_workers,
+            commands::save_worker,
+            commands::delete_worker,
+            commands::list_assignments,
+            commands::assign_material,
+            commands::return_assignment,
+            commands::consume_assignment,
+            commands::list_movements,
+            commands::backup_database,
+            commands::confirm_received,
+            commands::set_worker_status,
+            commands::dismiss_worker,
+            commands::rehire_worker,
+            commands::get_setting,
+            commands::set_setting,
+            commands::list_catalog,
+            commands::save_catalog_item,
+            commands::delete_catalog_item,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Stockroom");
+}
