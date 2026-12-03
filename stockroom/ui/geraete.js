@@ -32,19 +32,20 @@ window.SR_EXT = (SR) => {
   async function renderDevices(gate) {
     const list = await call('list_devices');
     if (!(await gate())) return false;
-    G.devices = list;
+    const selected = new Set();
+    let shown = list;
     const over = list.filter((d) => d.status !== 'retired' && G.tuev(d).k === 'over');
     const soon = list.filter((d) => d.status !== 'retired' && G.tuev(d).k === 'soon');
     const types = [...new Set(list.map((d) => d.materialName))].sort((a, b) => a.localeCompare(b, 'de'));
     const write = SR.canWrite() && !SR.asRequest();
     SR.setHeader(`${list.length} Geräte · ${types.length} Arten · ${list.filter((d) => d.status === 'out').length} ausgegeben`,
       `${write ? `<button class="btn" id="devImport"><i data-icon="upload"></i>Geräteliste importieren</button>` : ''}
-       <button class="btn" id="devLabels"><i data-icon="printer"></i>QR-Etiketten</button>
+       <button class="btn" id="devLabels" ${list.length ? '' : 'disabled'}><i data-icon="printer"></i>QR-Codes auswählen</button>
        ${write ? `<button class="btn primary" id="devNew"><i data-icon="plus"></i>Gerät anlegen</button>` : ''}`);
     if (!list.length) {
       view().innerHTML = `<div class="panel empty" data-reveal><div class="big">00</div><h3>Noch keine Einzelgeräte</h3>
         <p>Importieren Sie Ihre Geräteliste aus Excel (eine Zeile = ein Gerät, mit Geräte-ID, Seriennummer und TÜV-Termin) oder legen Sie Geräte einzeln an.</p></div>`;
-      wireDeviceHeader();
+      wireDeviceHeader(list, selected);
       return;
     }
     if (vs.type && !types.includes(vs.type)) vs.type = '';
@@ -70,9 +71,10 @@ window.SR_EXT = (SR) => {
       const q = vs.q.toLowerCase();
       const rows = list.filter(filterFn(vs.f)).filter((d) => !vs.type || d.materialName === vs.type)
         .filter((d) => !q || `${d.code} ${d.serial} ${d.materialName} ${d.model} ${d.holderName || ''} ${d.notes}`.toLowerCase().includes(q));
-      G.shown = rows;
+      shown = rows;
+      syncAll();
       $('#devBody').innerHTML = rows.length ? rows.slice(0, 1500).map((d) => `<tr>
-          <td><input type="checkbox" class="devSel" value="${d.id}" aria-label="${esc(d.code)} auswählen"></td>
+          <td><input type="checkbox" class="devSel" value="${d.id}" ${selected.has(d.id) ? 'checked' : ''} aria-label="${esc(d.code)} auswählen"></td>
           <td><b class="mono">${esc(d.code)}</b></td>
           <td><div class="cell-t">${esc(d.materialName)}</div><div class="cell-s">${esc([d.model, d.notes].filter(Boolean).join(' · '))}</div></td>
           <td class="mono">${esc(d.serial)}</td>
@@ -88,7 +90,25 @@ window.SR_EXT = (SR) => {
     $('#devSearch').addEventListener('input', (e) => { vs.q = e.target.value; paint(); });
     $('#devSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { vs.f = b.dataset.f; paint(); } });
     $('#devType').addEventListener('change', (e) => { vs.type = e.target.value; paint(); });
-    $('#devAll').addEventListener('change', (e) => $$('.devSel').forEach((c) => (c.checked = e.target.checked)));
+    function syncAll() {
+      const count = shown.filter((d) => selected.has(d.id)).length;
+      const all = $('#devAll');
+      all.disabled = !shown.length;
+      all.checked = !!count && count === shown.length;
+      all.indeterminate = count > 0 && count < shown.length;
+    }
+    $('#devAll').onchange = (e) => {
+      for (const d of shown) {
+        if (e.target.checked) selected.add(d.id); else selected.delete(d.id);
+      }
+      paint();
+    };
+    $('#devBody').onchange = (e) => {
+      if (!e.target.matches('.devSel')) return;
+      const id = Number(e.target.value);
+      if (e.target.checked) selected.add(id); else selected.delete(id);
+      syncAll();
+    };
     const st = $('#devShowTuev'); if (st) st.onclick = () => { vs.f = 'tuevdue'; paint(); };
     $('#devBody').addEventListener('click', (e) => {
       const b = e.target.closest('[data-dev]'); if (!b) return;
@@ -97,7 +117,7 @@ window.SR_EXT = (SR) => {
       if (b.dataset.dev === 'status') G.statusForm(d);
       if (b.dataset.dev === 'delete') G.deleteDevice(d);
     });
-    wireDeviceHeader();
+    wireDeviceHeader(list, selected);
   }
   function filterFn(f) {
     if (f === 'available' || f === 'out') return (d) => d.status === f;
@@ -105,13 +125,10 @@ window.SR_EXT = (SR) => {
     if (f === 'away') return (d) => d.status === 'repair' || d.status === 'tuev';
     return () => true;
   }
-  function wireDeviceHeader() {
+  function wireDeviceHeader(list, selected) {
     const n = $('#devNew'); if (n) n.onclick = () => G.deviceForm(null);
     const i = $('#devImport'); if (i) i.onclick = () => G.importDevices();
-    const l = $('#devLabels'); if (l) l.onclick = () => {
-      const sel = $$('.devSel:checked').map((c) => Number(c.value));
-      G.printLabels(sel.length ? (G.devices || []).filter((d) => sel.includes(d.id)) : G.shown || G.devices || []);
-    };
+    $('#devLabels').onclick = () => chooseLabels(list.map(deviceLabel), selected);
   }
   SR.VIEWS.devices = { title: 'Geräte', render: renderDevices };
 
@@ -159,20 +176,120 @@ window.SR_EXT = (SR) => {
   };
 
   // ───────────── QR-Etiketten drucken ─────────────
-  G.printLabels = async (list) => {
-    if (!list.length) return toast('Keine Geräte ausgewählt.', { err: true });
-    if (list.length > 2000) return toast('Bitte höchstens 2000 Etiketten auf einmal drucken.', { err: true });
-    const svgs = await call('qr_svgs', { texts: list.map((d) => d.code) });
-    const old = document.getElementById("printLabels"); if (old) old.remove();
-    const box = document.createElement("div");
+  function deviceLabel(d) {
+    return { deviceId: d.id, code: d.code, title: d.code, detail: d.materialName, serial: d.serial };
+  }
+
+  G.materialLabels = async (ids) => {
+    const ws = state.workspaceId;
+    const mats = (await call('list_materials', { workspaceId: ws })).filter((m) => !ids || ids.has(m.id));
+    const devices = mats.some((m) => m.devices) ? await call('list_devices', { workspaceId: ws }) : [];
+    if (state.workspaceId !== ws) return;
+    const byMaterial = new Map();
+    for (const d of devices) {
+      if (!byMaterial.has(d.materialId)) byMaterial.set(d.materialId, []);
+      byMaterial.get(d.materialId).push(deviceLabel(d));
+    }
+    const labels = mats.flatMap((m) => m.devices ? byMaterial.get(m.id) || [] :
+      [{ code: m.qrCode, title: m.name, detail: m.category, serial: m.serial }]);
+    if (!labels.length) return toast('Keine Etiketten vorhanden.');
+    if (labels.some((l) => !l.code)) throw 'Bitte Stockroom auf dem Lager-PC aktualisieren, um Materialetiketten zu drucken.';
+    chooseLabels(labels);
+  };
+
+  function chooseLabels(labels, deviceIds = new Set()) {
+    const selected = new Set();
+    labels.forEach((l, i) => { if (deviceIds.has(l.deviceId)) selected.add(i); });
+    const pageSize = 100;
+    let hits = labels.map((_, i) => i), page = 0, busy = false;
+    const dialog = SR.modal({
+      title: 'QR-Codes auswählen', subtitle: 'Etikettengröße 46 × 20 mm · 4 pro Reihe auf A4', direct: true, submit: 'Auswahl drucken',
+      body: `<fieldset class="label-picker">
+        <div class="search">${icon('search')}<input type="search" id="labelSearch" aria-label="Etiketten suchen" placeholder="Material, Geräte-ID oder Seriennummer suchen"></div>
+        <div class="label-tools"><button type="button" class="btn sm" id="labelsAll">Alle auswählen</button>
+          <button type="button" class="btn sm" id="labelsNone">Auswahl aufheben</button><span class="muted" id="labelCount" aria-live="polite"></span></div>
+        <div class="label-list" id="labelList"></div>
+        <div class="label-tools" id="labelPages"><button type="button" class="btn sm" id="labelPrev">Zurück</button>
+          <span id="labelPage"></span><button type="button" class="btn sm" id="labelNext">Weiter</button></div></fieldset>`,
+      onOpen(form) {
+        const list = $('#labelList', form);
+        function updateCount() {
+          $('#labelCount', form).textContent = `${selected.size} von ${labels.length} ausgewählt`;
+          $('button[type=submit]', form).disabled = !selected.size;
+          $('#labelsNone', form).disabled = !selected.size;
+          $('#labelsAll', form).disabled = selected.size === labels.length;
+        }
+        function paint() {
+          const start = page * pageSize;
+          list.innerHTML = hits.slice(start, start + pageSize).map((i) => {
+            const l = labels[i], sub = [l.detail, l.serial && `SN ${l.serial}`].filter(Boolean).join(' · ');
+            return `<label class="label-option"><input type="checkbox" value="${i}" ${selected.has(i) ? 'checked' : ''}>
+              <span><b>${esc(l.title)}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`;
+          }).join('') || '<p class="empty-sm">Keine passenden Etiketten.</p>';
+          list.scrollTop = 0;
+          $('#labelPages', form).hidden = hits.length <= pageSize;
+          $('#labelPage', form).textContent = `Seite ${page + 1} von ${Math.ceil(hits.length / pageSize)}`;
+          $('#labelPrev', form).disabled = page === 0;
+          $('#labelNext', form).disabled = start + pageSize >= hits.length;
+          updateCount();
+        }
+        list.onchange = (e) => {
+          const i = Number(e.target.value);
+          if (e.target.checked) selected.add(i); else selected.delete(i);
+          updateCount();
+        };
+        $('#labelSearch', form).oninput = (e) => {
+          const q = e.target.value.trim().toLowerCase();
+          hits = labels.map((_, i) => i).filter((i) => {
+            const l = labels[i];
+            return `${l.title} ${l.detail || ''} ${l.serial || ''}`.toLowerCase().includes(q);
+          });
+          page = 0;
+          paint();
+        };
+        $('#labelsAll', form).onclick = () => { labels.forEach((_, i) => selected.add(i)); paint(); };
+        $('#labelsNone', form).onclick = () => { selected.clear(); paint(); };
+        $('#labelPrev', form).onclick = () => { page--; paint(); };
+        $('#labelNext', form).onclick = () => { page++; paint(); };
+        paint();
+      },
+      async onSubmit(_, form) {
+        if (busy || !selected.size) return true;
+        const fieldset = $('.label-picker', form);
+        busy = fieldset.disabled = true;
+        try {
+          await printLabels(labels.filter((_, i) => selected.has(i)), dialog.isOpen, (n, total) => {
+            $('#labelCount', form).textContent = `${n} von ${total} Etiketten vorbereitet`;
+          });
+        } finally {
+          busy = fieldset.disabled = false;
+        }
+      },
+    });
+  }
+
+  async function printLabels(labels, isOpen, progress) {
+    const box = document.createElement('div');
     box.id = 'printLabels';
-    box.innerHTML = list.map((d, i) => `<div class="label">${svgs[i]}<div class="lt"><b>${esc(d.code)}</b><span>${esc(d.materialName)}</span>${d.serial ? `<span>SN ${esc(d.serial)}</span>` : ''}</div></div>`).join('');
+    for (let i = 0; i < labels.length; i += 100) {
+      const batch = labels.slice(i, i + 100);
+      const svgs = await call('qr_svgs', { texts: batch.map((l) => l.code) });
+      if (!isOpen()) return;
+      box.insertAdjacentHTML('beforeend', batch.map((l, j) => `<div class="label">${svgs[j]}<div class="lt"><b>${esc(l.title)}</b>
+        ${l.detail ? `<span>${esc(l.detail)}</span>` : ''}${l.serial ? `<span>SN ${esc(l.serial)}</span>` : ''}</div></div>`).join(''));
+      progress(i + batch.length, labels.length);
+    }
+    document.getElementById('printLabels')?.remove();
     document.body.appendChild(box);
     document.body.classList.add('printing-labels');
-    const done = () => { document.body.classList.remove('printing-labels'); box.remove(); window.removeEventListener('afterprint', done); };
+    const done = () => {
+      box.remove();
+      if (!document.getElementById('printLabels')) document.body.classList.remove('printing-labels');
+      window.removeEventListener('afterprint', done);
+    };
     window.addEventListener('afterprint', done);
-    setTimeout(() => window.print(), 120);
-  };
+    try { window.print(); } catch (e) { done(); throw e; }
+  }
 
   // ───────────── Geräteliste importieren (eine Zeile = ein Gerät) ─────────────
   const FIELDS = [
@@ -388,6 +505,15 @@ window.SR_EXT = (SR) => {
   // Scan-Weiche: Abholcode/Vorgangsnummer → Vorgang · Karte → Empfänger · Geräte-ID → Gerät · Artikel → Menge bestätigen
   async function handleScan(raw, { msg, paint, out }) {
     const k = key(raw);
+    if (/^SRM[0-9A-F]{16}$/.test(k)) {
+      const m = (G.mats || []).find((x) => x.qrCode === k);
+      if (m) {
+        if (m.devices) return msg('Bitte das Etikett des Einzelgeräts scannen.', false);
+        if (!out) return msg('Mengenmaterial kann im Lager-Scan nur ausgegeben werden.', false);
+        if (!ls.recipientId) return msg('Erst Abholcode scannen oder Empfänger wählen.', false);
+        return addConsumable(m, { msg, paint });
+      }
+    }
     if (out && (/^AB/.test(k) || /^V\d{8}$/.test(k))) {
       if (ls.lines.length) return msg('Bitte erst die laufende Ausgabe abschließen oder leeren.', false);
       try {

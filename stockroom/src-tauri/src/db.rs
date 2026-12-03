@@ -364,5 +364,19 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 14 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE materials ADD COLUMN qr_code TEXT NOT NULL DEFAULT '';
+             UPDATE materials SET qr_code = 'SRM' || hex(randomblob(8));
+             CREATE UNIQUE INDEX idx_materials_qr ON materials(qr_code) WHERE qr_code <> '';
+             CREATE TRIGGER materials_assign_qr AFTER INSERT ON materials WHEN NEW.qr_code = ''
+             BEGIN
+                 UPDATE materials SET qr_code = 'SRM' || hex(randomblob(8)) WHERE id = NEW.id;
+             END;
+             PRAGMA user_version = 14;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }

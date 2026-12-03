@@ -122,6 +122,7 @@ pub struct Workspace {
 #[serde(rename_all = "camelCase")]
 pub struct Material {
     id: i64,
+    qr_code: String,
     name: String,
     unit: String,
     quantity: f64,
@@ -154,7 +155,8 @@ const MATERIAL_SELECT: &str = "
            m.serial,
            (SELECT COUNT(*) FROM devices d WHERE d.material_id = m.id),
            (SELECT COUNT(*) FROM devices d WHERE d.material_id = m.id AND d.status <> 'retired'
-               AND d.tuev_due IS NOT NULL AND d.tuev_due <= date('now','localtime','+30 days'))
+               AND d.tuev_due IS NOT NULL AND d.tuev_due <= date('now','localtime','+30 days')),
+           m.qr_code
       FROM materials m";
 
 fn material_from_row(r: &Row) -> rusqlite::Result<Material> {
@@ -172,6 +174,7 @@ fn material_from_row(r: &Row) -> rusqlite::Result<Material> {
         serial: r.get(10)?,
         devices: r.get(11)?,
         tuev_soon: r.get(12)?,
+        qr_code: r.get(13)?,
     })
 }
 
@@ -1332,6 +1335,7 @@ pub struct ImportRow {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportResult {
+    material_ids: Vec<i64>,
     created: i64,
     updated: i64,
     skipped: i64,
@@ -1354,7 +1358,7 @@ pub fn import_materials(state: State<'_, AppState>, workspace_id: i64, rows: Vec
     let tx = conn.transaction()?;
     check_workspace(&tx, workspace_id)?;
     need_write(&state, workspace_id)?;
-    let mut res = ImportResult { created: 0, updated: 0, skipped: 0, errors: Vec::new() };
+    let mut res = ImportResult { material_ids: Vec::new(), created: 0, updated: 0, skipped: 0, errors: Vec::new() };
     let t = |s: &Option<String>| s.as_deref().unwrap_or("").trim().to_string();
 
     for (i, r) in rows.iter().enumerate() {
@@ -1386,7 +1390,10 @@ pub fn import_materials(state: State<'_, AppState>, workspace_id: i64, rows: Vec
             continue;
         }
         match existing {
-            Some(_) if !add => res.skipped += 1,
+            Some((id, _)) if !add => {
+                res.skipped += 1;
+                res.material_ids.push(id);
+            }
             Some((id, _)) if qty > 0.0 && crate::devices::is_tracked(&tx, id)? => {
                 res.errors.push((line, "wird über Einzelgeräte geführt – Bestand nicht addierbar".into()));
             }
@@ -1408,6 +1415,7 @@ pub fn import_materials(state: State<'_, AppState>, workspace_id: i64, rows: Vec
                     })?;
                 }
                 res.updated += 1;
+                res.material_ids.push(id);
             }
             None => {
                 tx.execute(
@@ -1421,6 +1429,7 @@ pub fn import_materials(state: State<'_, AppState>, workspace_id: i64, rows: Vec
                     worker_name: None, kind: "create", quantity: qty, note: "Import",
                 })?;
                 res.created += 1;
+                res.material_ids.push(id);
             }
         }
     }

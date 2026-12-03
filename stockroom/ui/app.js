@@ -468,6 +468,7 @@
     const out = all.filter((m) => m.out > EPS);
     setHeader(`${plural(all.length, 'Position', 'Positionen')} · ${low.length} brauchen Aufmerksamkeit`,
       `<button class="btn" data-global="importFile"><i data-icon="upload"></i>Excel-Import</button>
+       ${all.length && !api.isPreview ? '<button class="btn" id="matLabels"><i data-icon="printer"></i>QR-Codes auswählen</button>' : ''}
        <button class="btn" data-global="catalog"><i data-icon="book"></i>Katalog</button>
        <button class="btn primary" data-global="newMaterial"><i data-icon="plus"></i>Material anlegen</button>`);
     if (!all.length) {
@@ -476,6 +477,8 @@
         <div class="row"><button class="btn primary" data-global="catalog">${icon('book')}Aus Katalog hinzufügen</button><button class="btn" data-global="importFile">${icon('upload')}Aus Excel importieren</button><button class="btn" data-global="newMaterial">${icon('plus')}Eigenes Material</button></div></div>`;
       return;
     }
+    const labels = $('#matLabels');
+    if (labels) labels.onclick = () => window.SR.G.materialLabels().catch(fail);
     const cats = [...new Set(all.map((m) => m.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
     if (state.matCategory && !cats.includes(state.matCategory)) state.matCategory = '';
     const empty = all.filter((m) => m.quantity <= EPS).length;
@@ -1246,7 +1249,8 @@
       subtitle: `Excel (.xlsx, .xls), OpenDocument (.ods) oder CSV. Ziel: ${esc(currentWs() ? currentWs().name : '')}.`,
       body: `<label class="imp-drop" id="impDrop"><input type="file" id="impFile" accept=".xlsx,.xlsm,.xls,.xlsb,.ods,.csv,.txt" />
           <b>Datei wählen oder hierher ziehen</b><div class="muted" style="font-size:13px;margin-top:4px" id="impName">Eine Zeile pro Material, Spaltennamen in der ersten Zeile (z. B. Bezeichnung, Menge, Einheit, Seriennummer).</div></label>
-        <div id="impStage"></div>`,
+        <div id="impStage"></div>
+        ${!api.isPreview && !asRequest() ? '<label class="check import-labels"><input type="checkbox" name="labels">Nach dem Import QR-Codes für diese Datei auswählen</label>' : ''}`,
       onOpen(form) {
         const stage = $('#impStage', form), drop = $('#impDrop', form);
         const paint = () => {
@@ -1308,6 +1312,9 @@
         const parts = [r.created && `${r.created} angelegt`, r.updated && `${r.updated} ergänzt`, r.skipped && `${r.skipped} übersprungen`, r.errors.length && `${r.errors.length} mit Fehler`].filter(Boolean);
         toast(`Import fertig: ${parts.join(', ') || 'nichts geändert'}`, { ms: performance.now() - t0, err: r.errors.length > 0 && !r.created && !r.updated });
         refresh();
+        if (form.elements.labels?.checked && r.materialIds?.length) {
+          window.SR.G.materialLabels(new Set(r.materialIds)).catch(fail);
+        }
       },
     });
   }

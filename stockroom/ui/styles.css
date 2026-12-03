@@ -708,16 +708,33 @@ body.remote #backupBtn, body.remote .admin-only, body.remote #wsNew, body.remote
 @media (max-width: 900px) { .grid2 { grid-template-columns: 1fr; } }
 
 /* QR-Etiketten: nur beim Drucken sichtbar */
+.import-labels { margin: 14px 0 8px; }
+.label-picker { border: 0; padding: 0; margin: 0; min-width: 0; }
+.label-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; font-size: 13px; }
+.label-tools[hidden] { display: none; }
+#labelCount { margin-left: auto; }
+.label-list { max-height: min(38vh, 360px); overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.label-option { display: flex; align-items: center; gap: 12px; padding: 8px 12px; cursor: pointer; }
+.label-option + .label-option { border-top: 1px solid var(--line); }
+.label-option:hover, .label-option:has(:checked) { background: var(--hover); }
+.label-option input, #devAll, .devSel { width: 16px; height: 16px; flex: none; accent-color: var(--ink); }
+.label-option span { min-width: 0; overflow-wrap: anywhere; }
+.label-option b, .label-option small { display: block; }
+.label-option small { color: var(--muted); }
 #printLabels { display: none; }
 @media print {
   @page { margin: 8mm; }
+  @page stockroom-labels { size: A4 portrait; margin: 8mm; }
+  html:has(body.printing-labels), body.printing-labels { height: auto; overflow: visible; }
   body.printing-labels > *:not(#printLabels) { display: none !important; }
-  body.printing-labels { background: #fff !important; }
-  body.printing-labels #printLabels { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4mm; }
-  #printLabels .label { display: flex; gap: 3mm; align-items: center; border: 0.3mm solid #999; border-radius: 2mm; padding: 2.5mm; break-inside: avoid; color: #000; font-family: Arial, sans-serif; }
-  #printLabels .label svg { width: 22mm; height: 22mm; flex: none; }
-  #printLabels .lt { display: flex; flex-direction: column; gap: 0.6mm; min-width: 0; font-size: 7.5pt; line-height: 1.2; }
-  #printLabels .lt b { font-size: 12pt; }
+  body.printing-labels { page: stockroom-labels; background: #fff !important; color-scheme: light; }
+  body.printing-labels #printLabels { display: grid; grid-template-columns: repeat(4, 46mm); gap: 2mm; }
+  #printLabels .label { box-sizing: border-box; height: 20mm; display: flex; gap: 1mm; align-items: center; border: 0.2mm solid #999;
+    padding: 1mm; break-inside: avoid; overflow: hidden; color: #000; background: #fff; font: 7pt/1.12 Arial, sans-serif; }
+  #printLabels .label svg { width: 17mm; height: 17mm; flex: none; }
+  #printLabels .lt { min-width: 0; display: flex; flex-direction: column; gap: .4mm; overflow-wrap: anywhere; }
+  #printLabels .lt b, #printLabels .lt span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+  #printLabels .lt b { font-size: 8pt; -webkit-line-clamp: 2; }
 }
 
 /* Übergabe, Belege, Abhol-QR */
