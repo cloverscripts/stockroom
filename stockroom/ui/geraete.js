@@ -322,19 +322,29 @@ window.SR_EXT = (SR) => {
     SR.setHeader(out ? 'Abholcode scannen, Material scannen, unterschreiben lassen' : 'Zurückgebrachte Geräte scannen',
       `<div class="seg" id="lsMode" role="group" aria-label="Modus"><button data-m="out">Ausgabe</button><button data-m="in">Rücknahme</button></div>`);
     const opt = (r) => `<option value="${r.id}" ${r.id === ls.recipientId ? 'selected' : ''}>${esc(r.name)}${r.company ? ` (${esc(r.company)})` : ''}</option>`;
-    view().innerHTML = `<div class="scan-grid">
-      ${out ? `<section class="panel scan-who" data-reveal><h3>1 · Vorgang und Empfänger</h3>
-        ${v ? vorgangBox(v) : `<p class="cell-s">Abholcode (QR) oder Vorgangsnummer ins Scan-Feld – oder ohne Vorgang direkt einen Empfänger wählen.</p>`}
-        <div class="field"><label for="lsWho">Empfänger (Firma oder Person)</label><select id="lsWho"><option value="">— wählen oder Karte scannen —</option>
+    view().innerHTML = `<div class="scan-workspace">
+      <div class="scan-controls" data-reveal>
+        <section class="scan-entry">
+          <label class="scan-label" for="scanIn">${out ? 'Code scannen' : 'Gerät zurücknehmen'}</label>
+          <label class="scan-field" for="scanIn">${icon('qr')}<input id="scanIn" autocomplete="off" spellcheck="false" placeholder="${out ? 'Code eingeben' : 'Geräte-ID eingeben'}" aria-label="Scan-Feld" aria-describedby="scanHint"><kbd aria-hidden="true">Enter ↵</kbd></label>
+          <p class="scan-hint" id="scanHint">${out ? 'Abholcode, Vorgangsnummer, Geräte-ID oder Artikel scannen und mit Enter bestätigen.' : 'Geräte-ID scannen und mit Enter bestätigen.'}</p>
+        </section>
+        ${out ? `<section class="panel scan-recipient">
+          <label class="scan-label" for="lsWho">Empfänger</label>
+          <select id="lsWho" aria-describedby="whoHint"><option value="">Empfänger wählen</option>
           <optgroup label="Partnerfirmen">${G.recipients.filter((r) => r.firm).map(opt).join('')}</optgroup>
-          <optgroup label="Mitarbeiter">${G.recipients.filter((r) => !r.firm).map(opt).join('')}</optgroup></select></div>
-      </section>` : ''}
-      <section class="panel scan-main" data-reveal><h3>${out ? '2 · Material scannen' : 'Zurückgebrachte Geräte scannen'}</h3>
-        <div class="scan-field">${icon('qr')}<input id="scanIn" autocomplete="off" spellcheck="false" placeholder="${out ? 'Abholcode, Geräte-ID oder Artikel scannen + Enter' : 'Geräte-ID scannen + Enter'}" aria-label="Scan-Feld"></div>
-        <div id="scanMsg" class="scan-msg" role="status" aria-live="polite"></div>
-        <div class="table-wrap"><table><thead><tr><th>Geräte-ID / Artikel</th><th>Art</th><th>TÜV</th><th>${out ? 'Menge' : 'War bei'}</th>${out ? '' : '<th>Defekt?</th>'}<th><span class="sr-only">Entfernen</span></th></tr></thead>
+          <optgroup label="Mitarbeiter">${G.recipients.filter((r) => !r.firm).map(opt).join('')}</optgroup></select>
+          <p class="scan-hint" id="whoHint">Firma oder Person auswählen oder die Empfängerkarte scannen.</p>
+        </section>` : ''}
+      </div>
+      ${out && v ? vorgangBox(v) : ''}
+      <div id="scanMsg" class="scan-msg" role="status" aria-live="polite"></div>
+      <section class="panel scan-list" data-reveal aria-labelledby="scanListTitle">
+        <div class="scan-list-head"><h2 id="scanListTitle">${out ? 'Ausgabeliste' : 'Rücknahmeliste'}</h2><span id="scanCount" class="scan-count"></span></div>
+        <div class="scan-empty" id="scanEmpty">${icon('box')}<span>Noch keine Positionen erfasst.</span></div>
+        <div class="table-wrap scan-table" id="scanTable" hidden><table><thead><tr><th>Geräte-ID / Artikel</th><th>Art</th><th>TÜV</th><th>${out ? 'Menge' : 'War bei'}</th>${out ? '' : '<th>Defekt?</th>'}<th><span class="sr-only">Entfernen</span></th></tr></thead>
           <tbody id="scanBody"></tbody></table></div>
-        <div class="scan-foot">${out ? '' : '<input id="lsNote" maxlength="200" placeholder="Notiz (optional)">'}<button class="btn primary" id="lsBook" disabled></button></div>
+        <div class="scan-foot">${out ? '' : '<input id="lsNote" maxlength="200" placeholder="Notiz zur Rücknahme (optional)" aria-label="Notiz zur Rücknahme (optional)">'}<button class="btn primary" id="lsBook" disabled>${out ? 'Zur Unterschrift' : 'Rücknahme buchen'}</button></div>
       </section></div>`;
     wireLager();
   }
@@ -344,17 +354,18 @@ window.SR_EXT = (SR) => {
     $('#lsMode').onclick = (e) => { const b = e.target.closest('button'); if (b && b.dataset.m !== ls.mode) { resetLager(); ls.mode = b.dataset.m; SR.refresh(); } };
     const msg = (text, good) => { const m = $('#scanMsg'); m.textContent = text; m.className = `scan-msg ${good ? 'ok' : 'bad'}`; G.beep(good); };
     const paint = () => {
-      $('#scanBody').innerHTML = ls.lines.length ? ls.lines.map((l, i) => l.device ? `<tr>
+      $('#scanBody').innerHTML = ls.lines.map((l, i) => l.device ? `<tr>
           <td><b class="mono">${esc(l.device.code)}</b>${l.device.serial ? `<div class="cell-s mono">SN ${esc(l.device.serial)}</div>` : ''}</td><td>${esc(l.device.materialName)}</td>
           <td class="nw">${G.tuevCell(l.device)}</td><td>${out ? '1' : esc(l.device.holderName || '')}</td>
           ${out ? '' : `<td><input type="checkbox" data-defect="${l.device.id}" ${ls.defect[l.device.id] ? 'checked' : ''} aria-label="${esc(l.device.code)} defekt"></td>`}
-          <td class="actions"><button class="icon-btn" data-drop="${i}" title="Aus der Liste nehmen">${icon('x')}</button></td></tr>`
+          <td class="scan-drop"><button class="icon-btn" data-drop="${i}" title="Aus der Liste nehmen">${icon('x')}</button></td></tr>`
         : `<tr><td><b>${esc(l.name)}</b><div class="cell-s">Verbrauchsmaterial</div></td><td></td><td></td><td class="nw">${SR.num(l.quantity)} ${esc(l.unit)}</td>
-          <td class="actions"><button class="icon-btn" data-drop="${i}" title="Aus der Liste nehmen">${icon('x')}</button></td></tr>`).join('')
-        : `<tr><td colspan="6"><div class="empty-sm">Noch nichts gescannt.</div></td></tr>`;
+          <td class="scan-drop"><button class="icon-btn" data-drop="${i}" title="Aus der Liste nehmen">${icon('x')}</button></td></tr>`).join('');
       const n = ls.lines.length, b = $('#lsBook');
       b.disabled = !n || (out && !ls.recipientId);
-      b.textContent = out ? (ls.recipientId ? `Zur Unterschrift (${n} Position${n === 1 ? '' : 'en'})` : 'Erst Empfänger wählen') : `${n} Gerät${n === 1 ? '' : 'e'} zurücknehmen`;
+      $('#scanCount').textContent = n === 1 ? '1 Position' : `${n} Positionen`;
+      $('#scanEmpty').hidden = n > 0;
+      $('#scanTable').hidden = n === 0;
       const want = $('#lsWant');
       if (want && ls.vorgang) want.innerHTML = wantHtml(ls.vorgang.request);
     };
@@ -452,7 +463,7 @@ window.SR_EXT = (SR) => {
         ${rest.length ? `<div class="radio-row"><b>Nicht ausgegeben: ${rest.map((i) => `${i.count - i.issued - (i.materialId ? scannedQty(i.materialId) : 0)}× ${esc(i.name)}`).join(', ')}</b>
           <label><input type="radio" name="rest" value="open" checked> Rest bleibt offen (spätere Abholung)</label>
           <label><input type="radio" name="rest" value="close"> Rest entfällt</label></div>` : ''}`,
-      onOpen: (form) => { pad = G.signaturePad($('#hvSig', form)); $('#hvClear', form).onclick = () => pad.clear(); },
+      onOpen: (form) => { pad = window.StockroomSignature($('#hvSig', form), $('#hvClear', form)); },
       onSubmit: async (f) => {
         if (busy) return true;
         if (pad.isEmpty()) throw 'Bitte unterschreiben lassen.';
@@ -588,26 +599,6 @@ window.SR_EXT = (SR) => {
     });
   };
 
-  // Unterschriftsfeld: Maus, Stift oder Finger. Gibt { isEmpty, png, clear } zurück.
-  G.signaturePad = (canvas) => {
-    const ctx = canvas.getContext('2d');
-    let drawn = false, last = null;
-    const clear = () => { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); drawn = false; };
-    clear();
-    ctx.lineWidth = 3.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
-    const pt = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * (canvas.width / r.width), (e.clientY - r.top) * (canvas.height / r.height)]; };
-    canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); last = pt(e); e.preventDefault(); });
-    canvas.addEventListener('pointermove', (e) => {
-      if (!last) return;
-      const p = pt(e);
-      ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke();
-      last = p; drawn = true;
-    });
-    const up = () => { last = null; };
-    canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
-    return { isEmpty: () => !drawn, png: () => canvas.toDataURL('image/png'), clear };
-  };
-
   // Anfrage über den Code einer Partnerfirma (Lager-Tablet/Kiosk). Name + Unterschrift freiwillig.
   G.requestForm = async () => {
     const firms = SR.canWrite() ? await call('list_firms', { workspaceId: state.workspaceId }) : [];
@@ -635,8 +626,7 @@ window.SR_EXT = (SR) => {
             ${fld('rq-note', 'note', 'Bemerkung (freiwillig)', '', 'maxlength="300" placeholder="z. B. Baustelle, ab wann"')}
             <div class="field"><label>Unterschrift zur Anfrage (freiwillig)</label><canvas id="rqSig" class="sig-pad" width="900" height="260" aria-label="Unterschriftsfeld"></canvas>
               <button type="button" class="btn sm ghost" id="rqClear">Unterschrift löschen</button></div>`;
-          pad = G.signaturePad($('#rqSig', form));
-          $('#rqClear', form).onclick = () => pad.clear();
+          pad = window.StockroomSignature($('#rqSig', form), $('#rqClear', form));
           $('#rqAdd', form).onclick = () => $('#rqRows', form).insertAdjacentHTML('beforeend', row());
           $('#rqRows', form).onclick = (e) => { const d = e.target.closest('[data-rqdel]'); if (d && $$('.rq-row', form).length > 1) d.parentElement.remove(); };
         };
@@ -673,7 +663,7 @@ window.SR_EXT = (SR) => {
       title: 'Web-Formular', direct: true, wide: true, submit: 'Speichern',
       subtitle: 'Arbeiter fordern Material am Handy an – über Ihre eigene Website (Webspace mit PHP 8.1+).',
       body: `<ol class="steps">
-          <li><b>Ordner erzeugen.</b> Die App legt das Formular in „Dokumente\\Stockroom Web-Formular“ an.
+          <li><b>Ordner erzeugen.</b> Die App zeigt den Speicherort nach dem Export an.
             <div class="inline">${fld('wb-title', 'title', 'Überschrift im Formular', 'Materialanforderung', 'maxlength="80"')}
             <button type="button" class="btn sm" id="webExport">Ordner erzeugen</button></div><div id="webOut" class="cell-s"></div></li>
           <li><b>Hochladen.</b> Den ganzen Ordner per FTP/SFTP auf den Webspace laden, z. B. nach <span class="mono">/anforderung/</span>.</li>

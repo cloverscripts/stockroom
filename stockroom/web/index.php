@@ -94,6 +94,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     <button type="submit" class="go">Anforderung abschicken</button>
     <p class="hint">Mit dem Absenden bestätigst du die Anforderung. Name und Unterschrift werden nur für die Ausgabe im Lager verwendet.</p>
   </form>
+  <script src="<?= is_file(__DIR__ . '/signatur.js') ? 'signatur.js' : '../ui/signatur.js' ?>"></script>
   <script src="form.js"></script>
 <?php endif ?>
 </main>

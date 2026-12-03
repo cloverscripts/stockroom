@@ -16,11 +16,12 @@ use crate::commands::lock;
 use crate::error::{invalid, AppError, Result};
 use crate::AppState;
 
-const FILES: [(&str, &str); 7] = [
+const FILES: [(&str, &str); 8] = [
     ("index.php", include_str!("../../web/index.php")),
     ("api.php", include_str!("../../web/api.php")),
     ("lib.php", include_str!("../../web/lib.php")),
     ("form.js", include_str!("../../web/form.js")),
+    ("signatur.js", include_str!("../../ui/signatur.js")),
     ("form.css", include_str!("../../web/form.css")),
     (".htaccess", include_str!("../../web/.htaccess")),
     ("daten/.htaccess", include_str!("../../web/daten/.htaccess")),
@@ -97,7 +98,8 @@ pub fn web_export(app: AppHandle, state: State<'_, AppState>, title: Option<Stri
     };
     let title = title.unwrap_or_default().trim().replace(['\'', '\\'], "");
     let title = if title.is_empty() { "Materialanforderung".to_string() } else { title.chars().take(80).collect() };
-    let dir = app.path().document_dir()?.join("Stockroom Web-Formular");
+    let portable = app.config().app.app_directories_override.is_some() || std::env::var_os("STOCKROOM_DATA_DIR").is_some();
+    let dir = if portable { state.data_dir.join("Webformular") } else { app.path().document_dir()?.join("Stockroom Web-Formular") };
     let io = |e: std::io::Error| AppError::Invalid(format!("Ordner konnte nicht geschrieben werden: {e}"));
     std::fs::create_dir_all(dir.join("daten")).map_err(io)?;
     for (name, body) in FILES {

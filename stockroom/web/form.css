@@ -15,6 +15,9 @@ button { font: inherit; border-radius: 10px; border: 1px solid #c9ccd3; backgrou
 .sig span { display: block; font-weight: 600; font-size: .92rem; margin-bottom: 4px; }
 canvas { display: block; width: 100%; height: auto; aspect-ratio: 3 / 1; background: #fff; border: 2px dashed #9aa0ab; border-radius: 12px; touch-action: none; }
 .sig button { margin-top: 6px; font-size: .9rem; }
+.sig-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.sig-status { font-size: .85rem; overflow-wrap: anywhere; }
+.sig-status:empty { display: none; }
 .go { width: 100%; background: #1f5fd1; color: #fff; border: 0; font-weight: 700; padding: 14px; font-size: 1.05rem; }
 .hint { color: #5b6170; font-size: .82rem; }
 .ok { background: #e5f6ea; border: 1px solid #9fd8b0; padding: 14px; border-radius: 12px; }
