@@ -16,12 +16,107 @@ use crate::error::{invalid, AppError, Result};
 use crate::AppState;
 
 pub const PORT: u16 = 47800;
+/// UDP-Port, auf dem der Admin-PC „Wer hat Code X?“ beantwortet.
+pub const DISCOVERY_PORT: u16 = 47801;
+
+/// Feste Kennung dieses Admin-PCs (damit Mitarbeiter-PCs ihn nach IP-Wechsel wiederfinden).
+fn server_id(conn: &Connection) -> rusqlite::Result<String> {
+    let v: Option<String> = conn.query_row("SELECT value FROM settings WHERE key = 'network.id'", [], |r| r.get(0)).optional()?;
+    if let Some(v) = v {
+        return Ok(v);
+    }
+    let id = new_token()[..16].to_string();
+    conn.execute("INSERT INTO settings (key, value) VALUES ('network.id', ?1)", [&id])?;
+    Ok(id)
+}
+
+/// Code normalisieren: „k7q2 m9xp“, „K7Q2M9XP“ → „K7Q2-M9XP“.
+fn norm_code(s: &str) -> Option<String> {
+    let c: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_uppercase();
+    (c.len() == 8).then(|| format!("{}-{}", &c[..4], &c[4..]))
+}
+
+/// Admin-PC: beantwortet Suchanfragen im lokalen Netz („SR1?CODE“ → „SR1!port\tid\tfirma“).
+fn start_discovery(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let mut sock = None;
+        for _ in 0..10 {
+            match std::net::UdpSocket::bind(("0.0.0.0", DISCOVERY_PORT)) {
+                Ok(s) => { sock = Some(s); break; }
+                Err(_) => std::thread::sleep(Duration::from_millis(300)),
+            }
+        }
+        let Some(sock) = sock else { return };
+        let _ = sock.set_read_timeout(Some(Duration::from_secs(1)));
+        let mut buf = [0u8; 256];
+        loop {
+            let st = app.state::<AppState>();
+            if st.server.lock().map(|s| s.is_none()).unwrap_or(true) {
+                return;
+            }
+            let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+            let msg = String::from_utf8_lossy(&buf[..n]).to_string();
+            let Some(token) = msg.strip_prefix("SR1?").map(|t| t.trim().to_string()) else { continue };
+            let reply = {
+                let Ok(conn) = st.conn.lock() else { continue };
+                let id = server_id(&conn).unwrap_or_default();
+                let company: Option<String> = if !id.is_empty() && token.eq_ignore_ascii_case(&id) {
+                    Some(String::new())
+                } else {
+                    norm_code(&token).and_then(|code| {
+                        conn.query_row(
+                            "SELECT w.name FROM invites i JOIN workspaces w ON w.id = i.workspace_id WHERE i.code = ?1 AND i.revoked = 0",
+                            [code],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                    })
+                };
+                company.map(|c| format!("SR1!{PORT}\t{id}\t{c}"))
+            };
+            if let Some(r) = reply {
+                let _ = sock.send_to(r.as_bytes(), from);
+            }
+        }
+    });
+}
+
+/// Mitarbeiter-PC: Admin-PC per Code oder Server-ID im lokalen Netz finden → („ip:port“, Server-ID).
+fn discover(token: &str) -> Option<(String, String)> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.set_broadcast(true).ok()?;
+    sock.set_read_timeout(Some(Duration::from_millis(400))).ok()?;
+    let msg = format!("SR1?{token}");
+    let mut targets = vec!["255.255.255.255".to_string(), "127.0.0.1".to_string()];
+    if let Some((net, _)) = local_ip().rsplit_once('.') {
+        targets.push(format!("{net}.255"));
+    }
+    let mut buf = [0u8; 512];
+    for _ in 0..4 {
+        for t in &targets {
+            let _ = sock.send_to(msg.as_bytes(), (t.as_str(), DISCOVERY_PORT));
+        }
+        let until = std::time::Instant::now() + Duration::from_millis(800);
+        while std::time::Instant::now() < until {
+            let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
+            let r = String::from_utf8_lossy(&buf[..n]).to_string();
+            let Some(rest) = r.strip_prefix("SR1!") else { continue };
+            let mut p = rest.splitn(3, '\t');
+            let Some(port) = p.next().and_then(|x| x.parse::<u16>().ok()) else { continue };
+            return Some((format!("{}:{port}", from.ip()), p.next().unwrap_or("").to_string()));
+        }
+    }
+    None
+}
 
 /// Änderungen, die Mitarbeiter nur per Anfrage auslösen dürfen.
-pub const WRITE_CMDS: [&str; 15] = [
+pub const WRITE_CMDS: [&str; 16] = [
     "assign_material", "return_assignment", "consume_assignment", "confirm_received", "restock_material",
     "correct_stock", "save_material", "delete_material", "save_worker", "delete_worker", "set_worker_status",
-    "save_catalog_item", "delete_catalog_item", "dismiss_worker", "rehire_worker",
+    "save_catalog_item", "delete_catalog_item", "dismiss_worker", "rehire_worker", "import_materials",
 ];
 
 fn db<'a>(state: &'a State<'_, AppState>) -> Result<std::sync::MutexGuard<'a, Connection>> {
@@ -125,6 +220,11 @@ fn execute_write(app: &AppHandle, cmd: &str, a: &Value) -> Result<()> {
         "delete_catalog_item" => commands::delete_catalog_item(st(), gi(a, "id")?)?,
         "dismiss_worker" => commands::dismiss_worker(st(), gi(a, "id")?, os(a, "date"), os(a, "reason"))?,
         "rehire_worker" => commands::rehire_worker(st(), gi(a, "id")?)?,
+        "import_materials" => {
+            let rows = serde_json::from_value(a.get("rows").cloned().unwrap_or(Value::Null))
+                .map_err(|e| AppError::Invalid(format!("Ungültige Import-Daten: {e}")))?;
+            commands::import_materials(st(), gi(a, "workspaceId")?, rows, os(a, "mode"))?;
+        }
         _ => return invalid("Unbekannte Änderung."),
     }
     Ok(())
@@ -190,6 +290,11 @@ fn analyse(conn: &Connection, cmd: &str, a: &Value) -> Result<(Option<i64>, Stri
         }
         "save_catalog_item" => (None, format!("Katalog-Vorlage „{}“ speichern", os(&a.get("input").cloned().unwrap_or(Value::Null), "name").unwrap_or_default())),
         "delete_catalog_item" => (None, "Katalog-Vorlage löschen".into()),
+        "import_materials" => {
+            let n = a.get("rows").and_then(|r| r.as_array()).map_or(0, |r| r.len());
+            let how = if os(a, "mode").as_deref() == Some("add") { "vorhandene: Bestand addieren" } else { "vorhandene überspringen" };
+            (Some(gi(a, "workspaceId")?), format!("{n} Materialien aus Datei importieren ({how})"))
+        }
         _ => return invalid("Diese Änderung kann nicht angefragt werden."),
     })
 }
@@ -486,9 +591,14 @@ fn handle(app: &AppHandle, mut req: tiny_http::Request) {
     if *req.method() != tiny_http::Method::Post {
         return respond(req, json!({ "ok": true, "data": { "app": "stockroom" } }));
     }
+    // Großzügig, weil ein Excel-Import (bis 20 000 Zeilen) als eine Anfrage kommt.
+    const MAX_BODY: u64 = 32 * 1024 * 1024;
     let mut body = String::new();
-    if req.as_reader().take(1_000_000).read_to_string(&mut body).is_err() {
+    if req.as_reader().take(MAX_BODY + 1).read_to_string(&mut body).is_err() {
         return respond(req, json!({ "ok": false, "error": "Ungültige Anfrage." }));
+    }
+    if body.len() as u64 > MAX_BODY {
+        return respond(req, json!({ "ok": false, "error": "Anfrage zu groß (max. 32 MB). Bitte die Datei aufteilen." }));
     }
     let a: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let path = req.url().to_string();
@@ -564,10 +674,13 @@ pub fn start_server(app: &AppHandle) -> Result<()> {
     *slot = Some(server.clone());
     let app2 = app.clone();
     std::thread::spawn(move || {
+        // Jede Anfrage in eigenem Thread: eine langsame (z. B. falsches Passwort) blockiert die anderen PCs nicht.
         for req in server.incoming_requests() {
-            handle(&app2, req);
+            let app3 = app2.clone();
+            std::thread::spawn(move || handle(&app3, req));
         }
     });
+    start_discovery(app);
     Ok(())
 }
 
@@ -642,6 +755,25 @@ pub struct ClientConfig {
     /// „Angemeldet bleiben“ beim Admin-PC
     #[serde(default)]
     remember_token: String,
+    /// Kennung des Admin-PCs, um ihn nach einem IP-Wechsel wiederzufinden
+    #[serde(default)]
+    server_id: String,
+}
+
+/// Anfrage an den Admin-PC. Ist er nicht erreichbar (z. B. neue IP-Adresse), wird er
+/// einmal per Server-ID im Netz gesucht und die neue Adresse gespeichert.
+fn post_cfg(state: &State<'_, AppState>, c: &mut ClientConfig, path: &str, body: Value) -> Result<Value> {
+    match post(&c.host, path, body.clone()) {
+        Err(e) if e.to_string().starts_with("Keine Verbindung") && !c.server_id.is_empty() => match discover(&c.server_id) {
+            Some((h, _)) if h != c.host => {
+                c.host = h;
+                write_cfg(state, c)?;
+                post(&c.host, path, body)
+            }
+            _ => Err(e),
+        },
+        r => r,
+    }
 }
 
 fn cfg_path(state: &State<'_, AppState>) -> PathBuf {
@@ -660,7 +792,9 @@ fn write_cfg(state: &State<'_, AppState>, c: &ClientConfig) -> Result<()> {
 
 fn post(host: &str, path: &str, body: Value) -> Result<Value> {
     let url = format!("http://{host}{path}");
-    let resp = ureq::post(&url).timeout(Duration::from_secs(8)).send_json(body);
+    // Kurzer Verbindungsaufbau (LAN), sonst wartet Windows bis zu 21 s auf einen ausgeschalteten PC.
+    let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(3)).timeout(Duration::from_secs(10)).build();
+    let resp = agent.post(&url).send_json(body);
     let v: Value = match resp {
         Ok(r) => r.into_json().map_err(|_| AppError::Invalid("Ungültige Antwort vom Admin-PC.".into()))?,
         Err(ureq::Error::Status(_, r)) => r.into_json().map_err(|_| AppError::Invalid("Ungültige Antwort vom Admin-PC.".into()))?,
@@ -682,18 +816,31 @@ pub fn client_config(state: State<'_, AppState>) -> Result<ClientConfig> {
     Ok(read_cfg(&state))
 }
 
-/// Einladungscode z. B. „192.168.178.20:47800/K7Q2-M9XP“.
+/// Einladungscode „K7Q2-M9XP“ (Admin-PC wird im Netz gesucht) oder wie früher
+/// mit Adresse „192.168.178.20:47800/K7Q2-M9XP“.
 #[tauri::command(async)]
 pub fn join_company(state: State<'_, AppState>, invite: String, display_name: String, username: String, password: String) -> Result<ClientConfig> {
     let invite = invite.trim().replace(' ', "");
-    let (host, code) = invite
-        .rsplit_once('/')
-        .filter(|(h, c)| h.contains(':') && c.len() >= 8)
-        .ok_or_else(|| AppError::Invalid("Der Einladungscode hat nicht das richtige Format (z. B. 192.168.178.20:47800/K7Q2-M9XP).".into()))?;
-    let data = post(host, "/join", json!({ "code": code, "displayName": display_name, "username": username, "password": password }))?;
+    let (host, code, server_id) = match invite.rsplit_once('/') {
+        Some((h, c)) if h.contains(':') && norm_code(c).is_some() => (h.to_string(), norm_code(c).unwrap_or_default(), String::new()),
+        _ => {
+            let code = norm_code(&invite)
+                .ok_or_else(|| AppError::Invalid("Bitte den 8-stelligen Einladungscode eingeben (z. B. K7Q2-M9XP).".into()))?;
+            let (h, id) = discover(&code).ok_or_else(|| {
+                AppError::Invalid(
+                    "Kein Admin-PC mit diesem Code gefunden. Ist die Netzwerk-Freigabe am Admin-PC aktiv und sind beide PCs im selben Netzwerk? \
+                     Notfalls die vollständige Adresse eingeben, die der Admin unter „Benutzer“ sieht (z. B. 192.168.178.20:47800/K7Q2-M9XP)."
+                        .into(),
+                )
+            })?;
+            (h, code, id)
+        }
+    };
+    let data = post(&host, "/join", json!({ "code": code, "displayName": display_name, "username": username, "password": password }))?;
     let c = ClientConfig {
+        server_id,
         mode: "pending".into(),
-        host: host.to_string(),
+        host: host.clone(),
         company: data.get("company").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
         username: username.trim().to_lowercase(),
         request_id: data.get("requestId").and_then(|v| v.as_i64()).unwrap_or(0),
@@ -709,7 +856,8 @@ pub fn join_status(state: State<'_, AppState>) -> Result<String> {
     if c.mode != "pending" {
         return Ok(c.mode);
     }
-    let data = post(&c.host, "/join/status", json!({ "requestId": c.request_id, "username": c.username }))?;
+    let body = json!({ "requestId": c.request_id, "username": c.username });
+    let data = post_cfg(&state, &mut c, "/join/status", body)?;
     let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
     if status == "accepted" {
         c.mode = "remote".into();
@@ -730,7 +878,7 @@ pub fn client_reset(state: State<'_, AppState>) -> Result<()> {
 /// Leitet einen Befehl an den Admin-PC weiter (Mitarbeiter-PC im Netzwerkmodus).
 #[tauri::command(async)]
 pub fn remote_call(state: State<'_, AppState>, cmd: String, args: Option<Value>) -> Result<Value> {
-    let c = read_cfg(&state);
+    let mut c = read_cfg(&state);
     if c.mode != "remote" {
         return invalid("Dieser PC ist nicht mit einem Admin-PC verbunden.");
     }
@@ -739,7 +887,7 @@ pub fn remote_call(state: State<'_, AppState>, cmd: String, args: Option<Value>)
     if cmd == "logout" && !c.remember_token.is_empty() {
         args["rememberToken"] = json!(c.remember_token);
     }
-    let data = post(&c.host, "/api", json!({ "token": token, "cmd": cmd, "args": args }))?;
+    let data = post_cfg(&state, &mut c, "/api", json!({ "token": token, "cmd": cmd, "args": args }))?;
     if cmd == "login" {
         let t = data.get("token").and_then(|v| v.as_str()).unwrap_or_default().to_string();
         if let Ok(mut slot) = state.client_token.lock() {
@@ -768,7 +916,8 @@ pub fn remote_resume(state: State<'_, AppState>) -> Result<Value> {
     if c.mode != "remote" || c.remember_token.is_empty() {
         return Ok(Value::Null);
     }
-    match post(&c.host, "/api", json!({ "cmd": "resume", "args": { "rememberToken": c.remember_token } })) {
+    let body = json!({ "cmd": "resume", "args": { "rememberToken": c.remember_token } });
+    match post_cfg(&state, &mut c, "/api", body) {
         Ok(data) => {
             let t = data.get("token").and_then(|v| v.as_str()).unwrap_or_default().to_string();
             if let Ok(mut slot) = state.client_token.lock() {

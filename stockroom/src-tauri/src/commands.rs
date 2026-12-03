@@ -92,6 +92,21 @@ fn material_basics(conn: &Connection, id: i64) -> Result<(i64, String, String, f
     .ok_or_else(gone_material)
 }
 
+/// Gleicher Wert (Name oder Seriennummer) schon in der Firma? Vergleich ohne Groß/klein,
+/// auch bei Umlauten (SQLite-NOCASE kennt nur A–Z).
+fn material_clash(conn: &Connection, ws: i64, col: &str, value: &str, except: Option<i64>) -> Result<bool> {
+    let col = if col == "serial" { "serial" } else { "name" };
+    let want = value.to_lowercase();
+    let mut stmt = conn.prepare(&format!("SELECT {col} FROM materials WHERE workspace_id = ?1 AND id IS NOT ?2"))?;
+    let rows = stmt.query_map(params![ws, except], |r| r.get::<_, String>(0))?;
+    for v in rows {
+        if v?.to_lowercase() == want {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 // ───────────────────────── models ─────────────────────────
 
 #[derive(Serialize)]
@@ -113,6 +128,8 @@ pub struct Material {
     min_stock: f64,
     notes: String,
     category: String,
+    /// Seriennummer (leer = keine)
+    serial: String,
     /// Amount currently handed out to workers.
     out: f64,
     /// Average net outflow per day over the last 30 days (given out minus returned).
@@ -129,7 +146,8 @@ const MATERIAL_SELECT: &str = "
                                              WHEN 'return' THEN -mv.quantity ELSE 0 END)
                        FROM movements mv
                       WHERE mv.material_id = m.id
-                        AND mv.at >= datetime('now','localtime','-30 days')), 0) / 30.0
+                        AND mv.at >= datetime('now','localtime','-30 days')), 0) / 30.0,
+           m.serial
       FROM materials m";
 
 fn material_from_row(r: &Row) -> rusqlite::Result<Material> {
@@ -144,6 +162,7 @@ fn material_from_row(r: &Row) -> rusqlite::Result<Material> {
         out: r.get::<_, f64>(7)?.max(0.0),
         category: r.get(8)?,
         daily_use: r.get::<_, f64>(9)?.max(0.0),
+        serial: r.get(10)?,
     })
 }
 
@@ -159,6 +178,7 @@ pub struct MaterialInput {
     min_stock: Option<f64>,
     notes: Option<String>,
     category: Option<String>,
+    serial: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -581,6 +601,7 @@ pub fn save_material(state: State<'_, AppState>, input: MaterialInput) -> Result
     let unit = input.unit.trim().to_string();
     let notes = input.notes.unwrap_or_default().trim().to_string();
     let category = input.category.unwrap_or_default().trim().to_string();
+    let serial = input.serial.unwrap_or_default().trim().to_string();
     let min_stock = input.min_stock.unwrap_or(0.0);
     let ws = input.workspace_id;
 
@@ -599,23 +620,19 @@ pub fn save_material(state: State<'_, AppState>, input: MaterialInput) -> Result
     check_workspace(&tx, ws)?;
     need_write(&state, ws)?;
 
-    let clash: Option<i64> = tx
-        .query_row(
-            "SELECT id FROM materials WHERE workspace_id = ?1 AND name = ?2 COLLATE NOCASE AND id IS NOT ?3",
-            params![ws, name, input.id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if clash.is_some() {
+    if material_clash(&tx, ws, "name", &name, input.id)? {
         return invalid(format!("„{name}“ gibt es in dieser Firma bereits."));
+    }
+    if !serial.is_empty() && material_clash(&tx, ws, "serial", &serial, input.id)? {
+        return invalid(format!("Die Seriennummer „{serial}“ ist in dieser Firma schon vergeben."));
     }
 
     let id = match input.id {
         Some(id) => {
             let n = tx.execute(
-                "UPDATE materials SET name = ?1, unit = ?2, min_stock = ?3, notes = ?4, category = ?5
+                "UPDATE materials SET name = ?1, unit = ?2, min_stock = ?3, notes = ?4, category = ?5, serial = ?8
                   WHERE id = ?6 AND workspace_id = ?7",
-                params![name, unit, min_stock, notes, category, id, ws],
+                params![name, unit, min_stock, notes, category, id, ws, serial],
             )?;
             if n == 0 {
                 return Err(gone_material());
@@ -628,9 +645,9 @@ pub fn save_material(state: State<'_, AppState>, input: MaterialInput) -> Result
                 return invalid("Der Anfangsbestand darf nicht negativ sein.");
             }
             tx.execute(
-                "INSERT INTO materials (workspace_id, name, unit, quantity, min_stock, notes, category)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![ws, name, unit, qty, min_stock, notes, category],
+                "INSERT INTO materials (workspace_id, name, unit, quantity, min_stock, notes, category, serial)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![ws, name, unit, qty, min_stock, notes, category, serial],
             )?;
             let id = tx.last_insert_rowid();
             log(&tx, Log {
@@ -1072,7 +1089,9 @@ pub fn dismiss_worker(state: State<'_, AppState>, id: i64, date: Option<String>,
     }
     let date = date.map(|d| d.trim().to_string()).filter(|d| !d.is_empty());
     if let Some(d) = &date {
-        let ok = d.len() == 10 && d.chars().enumerate().all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() });
+        let ok = d.len() == 10
+            && d.chars().enumerate().all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() })
+            && conn.query_row("SELECT date(?1) IS ?1", [d], |r| r.get::<_, bool>(0))?;
         if !ok {
             return invalid("Bitte ein gültiges Austrittsdatum wählen.");
         }
@@ -1168,12 +1187,29 @@ pub fn save_catalog_item(state: State<'_, AppState>, input: CatalogInput) -> Res
         return invalid("Der Mindestbestand darf nicht negativ sein.");
     }
     let conn = lock(&state)?;
+    // Gleicher Name (ohne Groß/klein, auch Umlaute) → bestehende Vorlage aktualisieren
+    let want = name.to_lowercase();
+    let existing: Option<i64> = {
+        let mut stmt = conn.prepare("SELECT id, name FROM catalog_items")?;
+        let found = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|x| x.ok())
+            .find(|(_, n)| n.to_lowercase() == want)
+            .map(|(id, _)| id);
+        found
+    };
+    if let Some(id) = existing {
+        conn.execute(
+            "UPDATE catalog_items SET unit = ?1, category = ?2, min_stock = ?3 WHERE id = ?4",
+            params![unit, category, min_stock, id],
+        )?;
+        return Ok(id);
+    }
     conn.execute(
-        "INSERT INTO catalog_items (name, unit, category, min_stock) VALUES (?1, ?2, ?3, ?4)
-         ON CONFLICT(name) DO UPDATE SET unit = excluded.unit, category = excluded.category, min_stock = excluded.min_stock",
+        "INSERT INTO catalog_items (name, unit, category, min_stock) VALUES (?1, ?2, ?3, ?4)",
         params![name, unit, category, min_stock],
     )?;
-    Ok(conn.query_row("SELECT id FROM catalog_items WHERE name = ?1 COLLATE NOCASE", [name], |r| r.get(0))?)
+    Ok(conn.last_insert_rowid())
 }
 
 #[tauri::command(async)]
@@ -1216,4 +1252,114 @@ pub fn backup_database(app: AppHandle, state: State<'_, AppState>) -> Result<Bac
     conn.execute("VACUUM INTO ?1", [&path])?;
     let bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
     Ok(Backup { path, bytes })
+}
+
+// ───────────────────────── Import (Excel / CSV) ─────────────────────────
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportRow {
+    name: String,
+    unit: Option<String>,
+    quantity: Option<f64>,
+    min_stock: Option<f64>,
+    category: Option<String>,
+    notes: Option<String>,
+    serial: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportResult {
+    created: i64,
+    updated: i64,
+    skipped: i64,
+    /// (Zeile in der Liste, beginnend bei 1, Grund)
+    errors: Vec<(usize, String)>,
+}
+
+/// Viele Materialien auf einmal anlegen. mode: "skip" (vorhandene Namen überspringen)
+/// oder "add" (Bestand vorhandener Materialien erhöhen, leere Felder ergänzen).
+#[tauri::command(async)]
+pub fn import_materials(state: State<'_, AppState>, workspace_id: i64, rows: Vec<ImportRow>, mode: Option<String>) -> Result<ImportResult> {
+    let add = mode.as_deref() == Some("add");
+    if rows.is_empty() {
+        return invalid("Keine Zeilen zum Importieren.");
+    }
+    if rows.len() > 20_000 {
+        return invalid("Höchstens 20.000 Zeilen pro Import.");
+    }
+    let mut conn = lock(&state)?;
+    let tx = conn.transaction()?;
+    check_workspace(&tx, workspace_id)?;
+    need_write(&state, workspace_id)?;
+    let mut res = ImportResult { created: 0, updated: 0, skipped: 0, errors: Vec::new() };
+    let t = |s: &Option<String>| s.as_deref().unwrap_or("").trim().to_string();
+
+    for (i, r) in rows.iter().enumerate() {
+        let line = i + 1;
+        let name = r.name.trim().to_string();
+        let unit = Some(t(&r.unit)).filter(|u| !u.is_empty()).unwrap_or_else(|| "Stk".into());
+        let (cat, notes, serial) = (t(&r.category), t(&r.notes), t(&r.serial));
+        let qty = r.quantity.unwrap_or(0.0);
+        let min = r.min_stock.unwrap_or(0.0);
+        if name.is_empty() {
+            res.errors.push((line, "Name fehlt".into()));
+            continue;
+        }
+        if !qty.is_finite() || qty < 0.0 || !min.is_finite() || min < 0.0 {
+            res.errors.push((line, "Menge oder Mindestbestand ungültig".into()));
+            continue;
+        }
+        let existing: Option<(i64, String)> = {
+            let want = name.to_lowercase();
+            let mut stmt = tx.prepare("SELECT id, name FROM materials WHERE workspace_id = ?1")?;
+            let found = stmt
+                .query_map([workspace_id], |q| Ok((q.get::<_, i64>(0)?, q.get::<_, String>(1)?)))?
+                .filter_map(|x| x.ok())
+                .find(|(_, n)| n.to_lowercase() == want);
+            found
+        };
+        if !serial.is_empty() && material_clash(&tx, workspace_id, "serial", &serial, existing.as_ref().map(|e| e.0))? {
+            res.errors.push((line, format!("Seriennummer „{serial}“ schon vergeben")));
+            continue;
+        }
+        match existing {
+            Some(_) if !add => res.skipped += 1,
+            Some((id, old_name)) => {
+                tx.execute(
+                    "UPDATE materials SET quantity = quantity + ?1,
+                            min_stock = CASE WHEN ?2 > 0 THEN ?2 ELSE min_stock END,
+                            category = CASE WHEN ?3 <> '' THEN ?3 ELSE category END,
+                            notes = CASE WHEN ?4 <> '' THEN ?4 ELSE notes END,
+                            serial = CASE WHEN ?5 <> '' THEN ?5 ELSE serial END
+                      WHERE id = ?6",
+                    params![qty, min, cat, notes, serial, id],
+                )?;
+                if qty > EPS {
+                    let u: String = tx.query_row("SELECT unit FROM materials WHERE id = ?1", [id], |q| q.get(0))?;
+                    log(&tx, Log {
+                        workspace_id, material_id: Some(id), material_name: &old_name, unit: &u,
+                        worker_name: None, kind: "restock", quantity: qty, note: "Import",
+                    })?;
+                }
+                res.updated += 1;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO materials (workspace_id, name, unit, quantity, min_stock, notes, category, serial)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![workspace_id, name, unit, qty, min, notes, cat, serial],
+                )?;
+                let id = tx.last_insert_rowid();
+                log(&tx, Log {
+                    workspace_id, material_id: Some(id), material_name: &name, unit: &unit,
+                    worker_name: None, kind: "create", quantity: qty, note: "Import",
+                })?;
+                res.created += 1;
+            }
+        }
+    }
+    tx.commit()?;
+    Ok(res)
 }

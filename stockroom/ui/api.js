@@ -9,7 +9,7 @@
 
   // Mitarbeiter-PC im Netzwerk: alles außer der Verbindungsverwaltung geht an den Admin-PC.
   let remote = false;
-  const LOCAL_ONLY = new Set(['client_config', 'join_company', 'join_status', 'client_reset', 'remote_resume']);
+  const LOCAL_ONLY = new Set(['client_config', 'join_company', 'join_status', 'client_reset', 'remote_resume', 'parse_import']);
   function call(cmd, args) {
     if (tauri) {
       if (remote && !LOCAL_ONLY.has(cmd)) return tauri.invoke('remote_call', { cmd, args: args || {} });
@@ -217,11 +217,12 @@
         if (!unit) fail('Please enter a unit (e.g. pcs, kg, m).');
         if (minStock < 0) fail("Low-stock alert can't be negative.");
         if (db.materials.some((m) => m.workspaceId === ws && m.name.toLowerCase() === name.toLowerCase() && m.id !== input.id)) fail(`A material called "${name}" already exists in this workspace.`);
-        const category = (input.category || '').trim();
-        if (input.id) { Object.assign(mat(input.id), { name, unit, minStock, category, notes: (input.notes || '').trim() }); return input.id; }
+        const category = (input.category || '').trim(), serial = (input.serial || '').trim();
+        if (serial && db.materials.some((m) => m.workspaceId === ws && (m.serial || '').toLowerCase() === serial.toLowerCase() && m.id !== input.id)) fail(`Die Seriennummer „${serial}“ ist in dieser Firma schon vergeben.`);
+        if (input.id) { Object.assign(mat(input.id), { name, unit, minStock, category, serial, notes: (input.notes || '').trim() }); return input.id; }
         const q = input.quantity || 0;
         if (q < 0) fail("Starting stock can't be negative.");
-        const m = { id: ++db.seq, workspaceId: ws, name, unit, quantity: q, minStock, category, notes: (input.notes || '').trim(), createdAt: now() };
+        const m = { id: ++db.seq, workspaceId: ws, name, unit, quantity: q, minStock, category, serial, notes: (input.notes || '').trim(), createdAt: now() };
         db.materials.push(m); log(m, null, 'create', q, 'Material added');
         return m.id;
       },
@@ -347,6 +348,24 @@
       },
       delete_catalog_item({ id }) { db.catalog = (db.catalog || []).filter((c) => c.id !== id); },
       list_movements: ({ workspaceId, limit }) => recent(workspaceId, limit || 300),
+      parse_import({ name, data }) {
+        if (!/\.(csv|txt)$/i.test(name)) fail('Vorschau: Excel-Dateien kann nur die App lesen. Hier bitte eine CSV-Datei nehmen.');
+        const text = new TextDecoder().decode(new Uint8Array(data)).replace(/^﻿/, '');
+        const first = text.split(/\r?\n/)[0], sep = [';', '\t', ','].sort((a, b) => first.split(b).length - first.split(a).length)[0];
+        const rows = text.split(/\r?\n/).filter((l) => l.trim()).map((l) => l.split(sep).map((c) => c.replace(/^"|"$/g, '').trim() || null));
+        return [{ name: 'CSV', rows }];
+      },
+      import_materials({ workspaceId, rows, mode }) {
+        const r = { created: 0, updated: 0, skipped: 0, errors: [] };
+        for (const x of rows) {
+          const ex = db.materials.find((m) => m.workspaceId === workspaceId && m.name.toLowerCase() === x.name.trim().toLowerCase());
+          if (ex && mode !== 'add') { r.skipped++; continue; }
+          if (ex) { ex.quantity += x.quantity || 0; if (x.quantity) log(ex, null, 'restock', x.quantity, 'Import'); r.updated++; continue; }
+          const m = { id: ++db.seq, workspaceId, name: x.name.trim(), unit: x.unit || 'Stk', quantity: x.quantity || 0, minStock: x.minStock || 0, category: x.category || '', serial: x.serial || '', notes: x.notes || '', createdAt: now() };
+          db.materials.push(m); log(m, null, 'create', m.quantity, 'Import'); r.created++;
+        }
+        return r;
+      },
       backup_database: () => ({ path: 'Dokumente\\Stockroom Sicherungen\\stockroom-vorschau.db (Vorschau: nichts gespeichert)', bytes: 98304 }),
     };
 

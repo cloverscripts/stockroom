@@ -17,6 +17,7 @@ argon2 = "0.5"
 password-hash = { version = "0.5", features = ["getrandom"] }
 tiny_http = "0.12"
 ureq = { version = "2", default-features = false, features = ["json"] }
+calamine = "0.39.0"
 
 # Small, fast release binary
 [profile.release]

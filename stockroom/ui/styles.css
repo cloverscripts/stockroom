@@ -599,7 +599,18 @@ body.not-admin .admin-only, body.not-admin #wsNew, body.not-admin [data-ws-renam
 .switch input:checked + span { background: var(--ink); }
 .switch input:checked + span::after { transform: translateX(18px); }
 .switch input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
-body.remote #backupBtn, body.remote .admin-only { display: none !important; }
+body.remote #backupBtn, body.remote .admin-only, body.remote #wsNew, body.remote [data-ws-rename], body.remote .ws-sep { display: none !important; }
+.net .code { font: 700 22px var(--mono); letter-spacing: .12em; margin-top: 2px; user-select: all; }
+/* Import */
+.imp-drop { display: block; border: 1.5px dashed var(--line-2); border-radius: 12px; padding: 28px 18px; text-align: center; cursor: pointer; transition: background .2s, border-color .2s; }
+.imp-drop:hover, .imp-drop.over { background: var(--hover); border-color: var(--ink); }
+.imp-drop input { display: none; }
+.imp-map { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 6px 0 14px; }
+.imp-map .field { margin: 0; }
+.imp-prev { max-height: 300px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.imp-prev table { font-size: 12.5px; }
+.imp-prev tr.bad td { color: var(--muted); text-decoration: line-through; }
+.imp-prev tr.dup td:first-child::after { content: " · vorhanden"; font-size: 11px; color: var(--muted); }
 /* ───────── Weniger ist mehr: nur das Nötige zeigen ───────── */
 .nav-item .n, .mode, .ws-label small, #kicker, .kpi-sub, .kpi .spark, .tbl-view, .panel-head .kicker,
 .metric-top span, .empty .big, .auth-brand > .kicker, .auth-form > .kicker, .loader-time, .chart-total,

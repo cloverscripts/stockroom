@@ -31,7 +31,17 @@
   }
   const fullDate = (s) => parseDate(s).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' });
   const clock = (s) => parseDate(s).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
-  const toNum = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v).replace(/\./g, '').replace(',', '.')));
+  // Deutsche und englische Schreibweise: „1,5“ „1.234,5“ „1.000“ „2.5“ „12 Stk“ → Zahl
+  function toNum(v) {
+    if (typeof v === 'number') return isFinite(v) ? v : NaN;
+    let s = String(v == null ? '' : v).trim().replace(/[\s ']/g, '');
+    const m = s.match(/^-?[\d.,]+/); if (!m) return NaN;
+    s = m[0];
+    if (s.includes(',') && s.includes('.')) s = s.lastIndexOf(',') > s.lastIndexOf('.') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+    else if (s.includes(',')) s = /^-?\d{1,3}(,\d{3}){2,}$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
+    else if (/^-?\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+    return s === '' || s === '-' ? NaN : Number(s);
+  }
 
   // ───────────── Icons ─────────────
   const ICONS = {
@@ -58,6 +68,7 @@
     grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
     userx: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m17 8 5 5"/><path d="m22 8-5 5"/>',
     copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
   };
   const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
   const hydrateIcons = (root = document) => $$('i[data-icon]', root).forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
@@ -128,7 +139,7 @@
   // ───────────── Modal ─────────────
   function modal({ title, subtitle = '', body, submit = 'Speichern', danger = false, wide = false, hideFooter = false, onSubmit, onOpen, direct = false }) {
     // Mitarbeiter-Konten: Formulare erzeugen eine Anfrage an die Administratoren
-    if (!direct && state.user && state.user.role === 'viewer') { submit = 'Anfrage senden'; danger = false; }
+    if (!direct && asRequest()) { submit = 'Anfrage senden'; danger = false; }
     const root = $('#modal-root');
     const overlay = document.createElement('div');
     overlay.className = 'overlay';
@@ -225,7 +236,8 @@
     loaderStart();
     try {
       // Mitarbeiter-Konten ändern nichts direkt: daraus wird eine Anfrage an die Administratoren.
-      if (WRITE_CMDS.has(cmd) && state.user && state.user.role === 'viewer') {
+      // Am Mitarbeiter-PC (Netzwerk) gilt das für jede Rolle: der Admin-PC nimmt dort nur Anfragen an.
+      if (WRITE_CMDS.has(cmd) && asRequest()) {
         const summary = await api.call('submit_request', { command: cmd, payload: args });
         toast(`Anfrage gesendet: ${summary}`);
         updateReqBadge();
@@ -235,7 +247,9 @@
     } finally { loaderEnd(); }
   }
   const WRITE_CMDS = new Set(['assign_material', 'return_assignment', 'consume_assignment', 'confirm_received', 'restock_material', 'correct_stock',
-    'save_material', 'delete_material', 'save_worker', 'delete_worker', 'set_worker_status', 'save_catalog_item', 'delete_catalog_item']);
+    'save_material', 'delete_material', 'save_worker', 'delete_worker', 'set_worker_status', 'save_catalog_item', 'delete_catalog_item',
+    'dismiss_worker', 'rehire_worker', 'import_materials']);
+  const asRequest = () => !!state.user && (state.user.role === 'viewer' || api.isRemote());
   const currentWs = () => state.workspaces.find((w) => w.id === state.workspaceId);
 
   const VIEWS = {
@@ -391,6 +405,7 @@
         <div class="big">00</div><h3>${esc(ws ? ws.name : 'Firma')} ist noch leer</h3>
         <p>Übernehmen Sie Ausrüstung aus dem Katalog (PSA, GSM-R, Signalhörner, Warnsysteme, Signale, Bahnerdung) oder eigene Vorlagen, legen Sie Ihr Sicherungspersonal an und geben Sie Ausrüstung aus.</p>
         <div class="row"><button class="btn primary" data-global="catalog">${icon('book')}Aus Katalog hinzufügen</button>
+        <button class="btn" data-global="importFile">${icon('upload')}Aus Excel importieren</button>
         <button class="btn" data-global="newWorker">${icon('plus')}Mitarbeiter anlegen</button>
         <button class="btn ghost" data-global="intro">${icon('play')}Einführung ansehen</button></div></div>`;
       return;
@@ -449,12 +464,13 @@
     const low = all.filter((m) => stockStatus(m).cls);
     const out = all.filter((m) => m.out > EPS);
     setHeader(`${plural(all.length, 'Position', 'Positionen')} · ${low.length} brauchen Aufmerksamkeit`,
-      `<button class="btn" data-global="catalog"><i data-icon="book"></i>Katalog</button>
+      `<button class="btn" data-global="importFile"><i data-icon="upload"></i>Excel-Import</button>
+       <button class="btn" data-global="catalog"><i data-icon="book"></i>Katalog</button>
        <button class="btn primary" data-global="newMaterial"><i data-icon="plus"></i>Material anlegen</button>`);
     if (!all.length) {
       view.innerHTML = `<div class="panel empty" data-reveal><div class="big">00</div><h3>Noch kein Material</h3>
         <p>Übernehmen Sie Ausrüstung aus dem Katalog, zum Beispiel Warnwesten, GSM-R-Funkgeräte, Signalhörner, Lf-Signale oder Bahnerdungsgarnituren, oder legen Sie eigenes Material an.</p>
-        <div class="row"><button class="btn primary" data-global="catalog">${icon('book')}Aus Katalog hinzufügen</button><button class="btn" data-global="newMaterial">${icon('plus')}Eigenes Material</button></div></div>`;
+        <div class="row"><button class="btn primary" data-global="catalog">${icon('book')}Aus Katalog hinzufügen</button><button class="btn" data-global="importFile">${icon('upload')}Aus Excel importieren</button><button class="btn" data-global="newMaterial">${icon('plus')}Eigenes Material</button></div></div>`;
       return;
     }
     const cats = [...new Set(all.map((m) => m.category).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'de'));
@@ -466,7 +482,7 @@
         <span>${empty ? `${empty} leer, ` : ''}${low.length - empty} unter dem Mindestbestand</span></div>
         <button class="btn sm" id="showLow">Anzeigen</button></div>` : ''}
       <div class="toolbar" data-reveal>
-        <div class="search">${icon('search')}<input id="matSearch" type="search" aria-label="Material suchen" placeholder="Material suchen …" value="${esc(state.matQuery)}" /></div>
+        <div class="search">${icon('search')}<input id="matSearch" type="search" aria-label="Material suchen" placeholder="Material oder Seriennummer …" value="${esc(state.matQuery)}" /></div>
         <div class="seg" id="matSeg" role="group" aria-label="Nach Status filtern">
           <button data-f="all">Alle<span class="count">${all.length}</span></button>
           <button data-f="low">Niedrig/Leer<span class="count">${low.length}</span></button>
@@ -483,12 +499,12 @@
       $$('#matSeg button').forEach((b) => { const on = b.dataset.f === state.matFilter; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
       const rows = (state.matFilter === 'low' ? low : state.matFilter === 'out' ? out : all)
         .filter((m) => !state.matCategory || m.category === state.matCategory)
-        .filter((m) => !q || `${m.name} ${m.notes} ${m.category}`.toLowerCase().includes(q));
+        .filter((m) => !q || `${m.name} ${m.notes} ${m.category} ${m.serial || ''}`.toLowerCase().includes(q));
       const body = $('#matBody');
       body.innerHTML = rows.length ? rows.map((m) => {
         const s = stockStatus(m), r = reach(m);
         return `<tr>
-          <td><div class="cell-t">${esc(m.name)}</div><div class="cell-s">${m.category ? `<span class="cat">${esc(m.category)}</span>` : ''}${m.category && m.notes ? ' · ' : ''}${esc(m.notes)}</div></td>
+          <td><div class="cell-t">${esc(m.name)}</div><div class="cell-s">${[m.category ? `<span class="cat">${esc(m.category)}</span>` : '', m.serial ? `<span class="mono" title="Seriennummer">SN ${esc(m.serial)}</span>` : '', esc(m.notes)].filter(Boolean).join(' · ')}</div></td>
           <td><div class="metric"><div class="metric-top"><b>${num(m.quantity)} <span class="muted" style="font-weight:400">${esc(m.unit)}</span></b><span>${m.minStock > 0 ? `min ${num(m.minStock)}` : ''}</span></div>${stockMeter(m)}</div></td>
           <td>${metric(r.label, r.sub, r.pct, r.days != null && r.days <= 14)}</td>
           <td class="nw">${m.out > EPS ? qty(m.out, m.unit) : '<span class="faint">—</span>'}</td>
@@ -843,13 +859,14 @@
                     : `<div class="field"><label for="f-q">Anfangsbestand</label><input id="f-q" name="quantity" inputmode="decimal" placeholder="0" /></div>`}
           <div class="field"><label for="f-min">Mindestbestand</label><input id="f-min" name="minStock" inputmode="decimal" placeholder="keine Warnung" value="${m && m.minStock > 0 ? num(m.minStock) : ''}" /></div>
         </div>
+        <div class="field"><label for="f-sn">Seriennummer <span class="faint">(optional)</span></label><input id="f-sn" name="serial" maxlength="80" class="mono" placeholder="z. B. SN-2026-00417" value="${esc(m ? m.serial || '' : '')}" /></div>
         <div class="field"><label for="f-notes">Notizen</label><textarea id="f-notes" name="notes" maxlength="500" placeholder="Lieferant, Lagerort, Prüftermin …">${esc(m ? m.notes : '')}</textarea></div>
         ${editing ? '' : '<label class="check"><input type="checkbox" name="asTemplate" value="1" /> Zusätzlich als eigene Vorlage im Katalog speichern</label>'}`,
       async onSubmit(d) {
         const quantity = d.quantity === undefined || d.quantity.trim() === '' ? 0 : toNum(d.quantity);
         const minStock = d.minStock.trim() === '' ? 0 : toNum(d.minStock);
         if (isNaN(quantity) || isNaN(minStock)) throw 'Bitte bei Mengen nur Zahlen eingeben.';
-        await call('save_material', { input: { id: m ? m.id : null, name: d.name, unit: d.unit, quantity, minStock, notes: d.notes, category: d.category } });
+        await call('save_material', { input: { id: m ? m.id : null, name: d.name, unit: d.unit, quantity, minStock, notes: d.notes, category: d.category, serial: d.serial } });
         if (!editing && d.asTemplate) await call('save_catalog_item', { input: { name: d.name, unit: d.unit, category: d.category, minStock } });
         toast(editing ? 'Material gespeichert' : `${d.name.trim()} angelegt${d.asTemplate ? ' und als Vorlage gespeichert' : ''}`);
         refresh();
@@ -902,7 +919,7 @@
       title: 'Material ausgeben', subtitle: 'Das Material wird vom Bestand abgezogen.', submit: 'Ausgeben',
       body: `
         <div class="field"><label for="a-mat">Material</label><select id="a-mat" name="materialId" required><option value="">Material wählen …</option>
-          ${mats.map((m) => `<option value="${m.id}" ${m.id === materialId ? 'selected' : ''} ${m.quantity <= EPS ? 'disabled' : ''}>${esc(m.name)} (${num(m.quantity)} ${esc(m.unit)} da)</option>`).join('')}</select></div>
+          ${mats.map((m) => `<option value="${m.id}" ${m.id === materialId ? 'selected' : ''} ${m.quantity <= EPS ? 'disabled' : ''}>${esc(m.name)}${m.serial ? ` · SN ${esc(m.serial)}` : ''} (${num(m.quantity)} ${esc(m.unit)} da)</option>`).join('')}</select></div>
         <div class="field"><label for="a-wrk">Mitarbeiter</label><select id="a-wrk" name="workerId" required><option value="">Mitarbeiter wählen …</option>
           ${workers.map((w) => `<option value="${w.id}" ${w.id === workerId ? 'selected' : ''}>${esc(w.name)}${w.role ? ` (${esc(w.role)})` : ''}</option>`).join('')}</select></div>
         <div class="field"><label for="a-q">Menge</label><div class="suffix"><input id="a-q" name="quantity" inputmode="decimal" required placeholder="0" /><span id="unitSuffix"></span></div>
@@ -1156,7 +1173,137 @@
           $('#catEta', form).textContent = done < picks.length ? `${secs(el)} · noch ca. ${secs(eta)}` : `fertig in ${secs(el)}`;
         }
         await new Promise((r) => setTimeout(r, 450));
-        toast(state.user.role === 'viewer' ? `${plural(done, 'Anfrage', 'Anfragen')} an die Administratoren gesendet` : `${plural(done, 'Eintrag', 'Einträge')} angelegt`, { ms: performance.now() - t0 });
+        toast(asRequest() ? `${plural(done, 'Anfrage', 'Anfragen')} an die Administratoren gesendet` : `${plural(done, 'Eintrag', 'Einträge')} angelegt`, { ms: performance.now() - t0 });
+        refresh();
+      },
+    });
+  }
+
+  // ───────────── Excel-/CSV-Import ─────────────
+  const IMP_FIELDS = [
+    ['name', 'Bezeichnung *', ['bezeichnung', 'material', 'artikel', 'name', 'beschreibung', 'produkt', 'gegenstand', 'teil', 'gerät']],
+    ['quantity', 'Bestand', ['menge', 'bestand', 'anzahl', 'stück', 'stk', 'qty', 'quantity', 'vorrat', 'lager']],
+    ['unit', 'Einheit', ['einheit', '=me', 'unit', 'maßeinheit', 'mengeneinheit']],
+    ['minStock', 'Mindestbestand', ['mindest', 'min.', 'minimum', 'meldebestand', '=min']],
+    ['category', 'Kategorie', ['kategorie', 'gruppe', 'warengruppe', '=typ', '=art', 'category']],
+    ['serial', 'Seriennummer', ['serien', 's/n', '=sn', 'serial', 'inventar']],
+    ['notes', 'Notizen', ['notiz', 'bemerkung', 'hinweis', 'kommentar', 'lagerort', 'info', 'notes']],
+  ];
+  const colName = (i) => { let s = ''; for (i++; i > 0; i = Math.floor((i - 1) / 26)) s = String.fromCharCode(65 + ((i - 1) % 26)) + s; return s; };
+  const cellText = (v) => (v == null ? '' : String(v).trim());
+  // Kopfzeile: erste der ersten 15 Zeilen mit einem bekannten Spaltennamen, sonst erste gefüllte Zeile
+  function impHeaderRow(rows) {
+    const known = IMP_FIELDS.flatMap((f) => f[2]).map((k) => k.replace('=', ''));
+    for (let r = 0; r < Math.min(15, rows.length); r++) {
+      const txt = (rows[r] || []).map((c) => cellText(c).toLowerCase()).filter(Boolean);
+      if (txt.length >= 2 && txt.some((t) => typeof t === 'string' && known.some((k) => t.includes(k)))) return r;
+    }
+    return Math.max(0, rows.findIndex((r) => r && r.some((c) => c != null)));
+  }
+  // Spalten automatisch zuordnen (Reihenfolge wichtig: „Mindestbestand“ vor „Bestand“)
+  function impAutoMap(head) {
+    const used = new Set(), map = {};
+    const h = head.map((c) => cellText(c).toLowerCase());
+    for (const key of ['serial', 'minStock', 'unit', 'quantity', 'category', 'notes', 'name']) {
+      const words = IMP_FIELDS.find((f) => f[0] === key)[2];
+      const i = h.findIndex((t, idx) => t && !used.has(idx) && words.some((w) => (w[0] === '=' ? t.replace(/[.:]/g, '') === w.slice(1) : t.includes(w))));
+      if (i >= 0) { map[key] = i; used.add(i); }
+    }
+    if (map.name == null) { const i = h.findIndex((t, idx) => !used.has(idx)); if (i >= 0) map.name = i; }
+    return map;
+  }
+  // Datenzeilen → Import-Zeilen mit Prüfung
+  function impRows(rows, headerRow, map, existing) {
+    const seen = new Set(), out = [];
+    rows.slice(headerRow + 1).forEach((r, k) => {
+      const get = (key) => (map[key] == null ? null : (r || [])[map[key]]);
+      if (!IMP_FIELDS.some(([key]) => cellText(get(key)) !== '')) return;
+      const qRaw = get('quantity'), mRaw = get('minStock');
+      const quantity = cellText(qRaw) === '' ? 0 : toNum(qRaw), minStock = cellText(mRaw) === '' ? 0 : toNum(mRaw);
+      let unit = cellText(get('unit'));
+      if (!unit && typeof qRaw === 'string') unit = qRaw.replace(/^[\s\d.,'-]+/, '').trim().slice(0, 20);
+      const row = { name: cellText(get('name')).slice(0, 120), unit: unit || 'Stk', quantity, minStock, category: cellText(get('category')).slice(0, 60), serial: cellText(get('serial')).slice(0, 80), notes: cellText(get('notes')).slice(0, 500) };
+      let problem = '';
+      if (!row.name) problem = 'Name fehlt';
+      else if (isNaN(quantity) || quantity < 0) problem = `Bestand „${cellText(qRaw)}“ ist keine Zahl`;
+      else if (isNaN(minStock) || minStock < 0) problem = `Mindestbestand „${cellText(mRaw)}“ ist keine Zahl`;
+      const key = row.name.toLowerCase();
+      out.push({ row, line: headerRow + k + 2, problem, dup: !problem && (existing.has(key) || seen.has(key)) });
+      if (!problem) seen.add(key);
+    });
+    return out;
+  }
+
+  async function importForm() {
+    await loadMaterials();
+    const existing = new Set(state.materials.map((m) => m.name.toLowerCase()));
+    let sheets = null, sheetIdx = 0, headerRow = 0, map = {}, items = [];
+    modal({
+      title: 'Material aus Excel importieren', wide: true, submit: 'Importieren',
+      subtitle: `Excel (.xlsx, .xls), OpenDocument (.ods) oder CSV. Ziel: ${esc(currentWs() ? currentWs().name : '')}.`,
+      body: `<label class="imp-drop" id="impDrop"><input type="file" id="impFile" accept=".xlsx,.xlsm,.xls,.xlsb,.ods,.csv,.txt" />
+          <b>Datei wählen oder hierher ziehen</b><div class="muted" style="font-size:13px;margin-top:4px" id="impName">Eine Zeile pro Material, Spaltennamen in der ersten Zeile (z. B. Bezeichnung, Menge, Einheit, Seriennummer).</div></label>
+        <div id="impStage"></div>`,
+      onOpen(form) {
+        const stage = $('#impStage', form), drop = $('#impDrop', form);
+        const paint = () => {
+          const rows = sheets[sheetIdx].rows, head = rows[headerRow] || [];
+          const width = Math.max(0, ...rows.slice(0, 200).map((r) => (r || []).length));
+          const opts = (sel) => `<option value="">— nicht importieren —</option>${Array.from({ length: width }, (_, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${esc(cellText(head[i]) || `Spalte ${colName(i)}`)}</option>`).join('')}`;
+          items = impRows(rows, headerRow, map, existing);
+          const bad = items.filter((x) => x.problem).length, dup = items.filter((x) => x.dup).length;
+          stage.innerHTML = `
+            <div class="row2" style="margin-top:14px">
+              ${sheets.length > 1 ? `<div class="field"><label for="impSheet">Tabellenblatt</label><select id="impSheet">${sheets.map((s, i) => `<option value="${i}" ${i === sheetIdx ? 'selected' : ''}>${esc(s.name)} (${s.rows.length} Zeilen)</option>`).join('')}</select></div>` : '<div></div>'}
+              <div class="field"><label for="impHead">Spaltennamen stehen in Zeile</label><input id="impHead" type="number" min="1" max="${rows.length}" value="${headerRow + 1}" /></div></div>
+            <div class="kicker" style="margin-bottom:6px">Spalten zuordnen</div>
+            <div class="imp-map">${IMP_FIELDS.map(([k, label]) => `<div class="field"><label>${label}</label><select data-map="${k}" class="select-sm">${opts(map[k])}</select></div>`).join('')}</div>
+            <div class="field"><label>Material, das es schon gibt (gleicher Name)</label>
+              <div class="seg seg-sm" id="impMode"><button type="button" data-m="skip" class="on">Überspringen</button><button type="button" data-m="add">Bestand addieren</button></div></div>
+            <div class="kicker" style="margin:10px 0 6px">${plural(items.length - bad, 'Zeile', 'Zeilen')} bereit${dup ? ` · ${dup} schon vorhanden` : ''}${bad ? ` · ${bad} fehlerhaft (werden ausgelassen)` : ''}</div>
+            <div class="imp-prev"><table><thead><tr><th>Zeile</th><th>Bezeichnung</th><th class="r">Bestand</th><th>Einheit</th><th class="r">Min.</th><th>Kategorie</th><th>Seriennr.</th><th>Hinweis</th></tr></thead><tbody>
+              ${items.slice(0, 200).map((x) => `<tr class="${x.problem ? 'bad' : x.dup ? 'dup' : ''}"><td class="num">${x.line}</td><td>${esc(x.row.name)}</td><td class="r num">${x.problem ? '' : num(x.row.quantity)}</td><td>${esc(x.row.unit)}</td><td class="r num">${x.problem ? '' : num(x.row.minStock)}</td><td>${esc(x.row.category)}</td><td class="mono">${esc(x.row.serial)}</td><td>${esc(x.problem)}</td></tr>`).join('')}
+              ${items.length > 200 ? `<tr><td colspan="8" class="faint">… und ${items.length - 200} weitere</td></tr>` : ''}</tbody></table></div>`;
+          $('#impMode', stage).dataset.mode = 'skip';
+        };
+        const load = async (file) => {
+          if (!file) return;
+          if (file.size > 15 * 1024 * 1024) return fail('Die Datei ist zu groß (höchstens 15 MB).');
+          $('#impName', form).textContent = `${file.name} wird gelesen …`;
+          try {
+            const data = Array.from(new Uint8Array(await file.arrayBuffer()));
+            sheets = await api.call('parse_import', { name: file.name, data });
+            sheetIdx = Math.max(0, sheets.findIndex((s) => s.rows.length > 1));
+            headerRow = impHeaderRow(sheets[sheetIdx].rows); map = impAutoMap(sheets[sheetIdx].rows[headerRow] || []);
+            $('#impName', form).textContent = `${file.name} · ${plural(sheets.length, 'Tabellenblatt', 'Tabellenblätter')}`;
+            paint();
+          } catch (e) { sheets = null; stage.innerHTML = ''; $('#impName', form).textContent = file.name; fail(e); }
+        };
+        $('#impFile', form).addEventListener('change', (e) => load(e.target.files[0]));
+        drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+        drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+        drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); load(e.dataTransfer.files[0]); });
+        stage.addEventListener('change', (e) => {
+          const t = e.target;
+          if (t.id === 'impSheet') { sheetIdx = Number(t.value); headerRow = impHeaderRow(sheets[sheetIdx].rows); map = impAutoMap(sheets[sheetIdx].rows[headerRow] || []); }
+          else if (t.id === 'impHead') { headerRow = Math.max(0, Math.min(sheets[sheetIdx].rows.length - 1, Number(t.value) - 1 || 0)); map = impAutoMap(sheets[sheetIdx].rows[headerRow] || []); }
+          else if (t.dataset.map) { if (t.value === '') delete map[t.dataset.map]; else map[t.dataset.map] = Number(t.value); }
+          else return;
+          const mode = $('#impMode', stage).dataset.mode; paint(); setMode(mode);
+        });
+        const setMode = (m) => { const seg = $('#impMode', stage); seg.dataset.mode = m; $$('button', seg).forEach((b) => b.classList.toggle('on', b.dataset.m === m)); };
+        stage.addEventListener('click', (e) => { const b = e.target.closest('#impMode [data-m]'); if (b) setMode(b.dataset.m); });
+      },
+      async onSubmit(_, form) {
+        if (!sheets) throw 'Bitte zuerst eine Datei wählen.';
+        if (map.name == null) throw 'Bitte die Spalte mit der Bezeichnung zuordnen.';
+        const rows = items.filter((x) => !x.problem).map((x) => x.row);
+        if (!rows.length) throw 'Keine gültigen Zeilen zum Importieren.';
+        const mode = $('#impMode', form).dataset.mode || 'skip';
+        const t0 = performance.now();
+        const r = await call('import_materials', { workspaceId: state.workspaceId, rows, mode });
+        const parts = [r.created && `${r.created} angelegt`, r.updated && `${r.updated} ergänzt`, r.skipped && `${r.skipped} übersprungen`, r.errors.length && `${r.errors.length} mit Fehler`].filter(Boolean);
+        toast(`Import fertig: ${parts.join(', ') || 'nichts geändert'}`, { ms: performance.now() - t0, err: r.errors.length > 0 && !r.created && !r.updated });
         refresh();
       },
     });
@@ -1262,7 +1409,7 @@
       });
     },
   };
-  const GLOBAL = { newMaterial: () => materialForm(), newWorker: () => workerForm(), assign: () => assignForm(), catalog: () => catalogForm(), intro: () => intro() };
+  const GLOBAL = { newMaterial: () => materialForm(), newWorker: () => workerForm(), assign: () => assignForm(), catalog: () => catalogForm(), importFile: () => importForm(), intro: () => intro() };
 
   document.addEventListener('click', (e) => {
     if (e.target.closest('#modal-root') || e.target.closest('.intro') || e.target.closest('.auth')) return;
@@ -1571,7 +1718,8 @@
         box.innerHTML = `<form novalidate autocomplete="off">
           <div class="kicker">Firma beitreten</div><h2>Mit Einladungscode</h2>
           <div class="form-error" role="alert"></div>
-          <div class="field"><label for="jn-code">Einladungscode</label><input id="jn-code" name="invite" required placeholder="192.168.178.20:47800/K7Q2-M9XP" class="mono" /></div>
+          <div class="field"><label for="jn-code">Einladungscode</label><input id="jn-code" name="invite" required placeholder="K7Q2-M9XP" class="mono" autocapitalize="characters" spellcheck="false" />
+            <span class="hint">8 Zeichen, die Ihr Administrator Ihnen gibt. Der Admin-PC wird im Netzwerk automatisch gefunden.</span></div>
           <div class="field"><label for="jn-dn">Ihr Name</label><input id="jn-dn" name="displayName" maxlength="80" required placeholder="Vor- und Nachname" /></div>
           <div class="field"><label for="jn-un">Benutzername</label><input id="jn-un" name="username" maxlength="32" required placeholder="z. B. a.kaya" /></div>
           ${pwField('jn-pw', 'password', 'Passwort', 'new-password')}
@@ -1591,10 +1739,11 @@
           try {
             if (d.password !== d.password2) throw 'Die beiden Passwörter stimmen nicht überein.';
             btn.disabled = true; btn.classList.add('loading');
+            $('span', btn).textContent = 'Admin-PC wird gesucht …';
             const cfg = await api.call('join_company', { invite: d.invite, displayName: d.displayName, username: d.username, password: d.password });
             showWaiting(cfg);
           } catch (e2) {
-            btn.disabled = false; btn.classList.remove('loading');
+            btn.disabled = false; btn.classList.remove('loading'); $('span', btn).textContent = 'Beitritt anfragen';
             err.textContent = String(e2); err.classList.add('show');
             M.animate(form, [{ transform: 'translateX(-8px)' }, { transform: 'translateX(7px)' }, { transform: 'none' }], { duration: 320 });
           }
@@ -1709,12 +1858,13 @@
         <label class="switch"><input type="checkbox" id="netToggle" ${ns.enabled ? 'checked' : ''} /><span></span>${ns.running ? 'Aktiv' : 'Aus'}</label></div>
       <div class="panel-body">
         <p class="muted" style="margin-bottom:12px">${ns.running
-          ? `Dieser PC stellt die Daten im lokalen Netzwerk bereit (<span class="mono">${esc(ns.ip)}:${ns.port}</span>). Mitarbeiter-PCs treten mit dem Code ihrer Firma bei; jede Änderung von dort kommt als Anfrage zu Ihnen.`
+          ? `Dieser PC stellt die Daten im lokalen Netzwerk bereit (<span class="mono">${esc(ns.ip)}:${ns.port}</span>). Mitarbeiter-PCs geben beim Beitreten nur den 8-stelligen Code ihrer Firma ein; jede Änderung von dort kommt als Anfrage zu Ihnen.`
           : 'Einschalten, damit andere PCs im selben Netzwerk beitreten können. Windows fragt beim ersten Mal, ob die App im Netzwerk erreichbar sein darf: „Private Netzwerke“ erlauben.'}</p>
         ${invites.length ? `<ul class="list">${invites.map((i) => `<li>
           <div class="ws-badge">${esc((i.workspaceName.trim()[0] || '?').toUpperCase())}</div>
-          <div class="grow"><div class="t" style="font-weight:650">${esc(i.workspaceName)}</div><div class="mono invite">${esc(i.invite)}</div></div>
-          <div class="act-row"><button type="button" class="btn sm" data-copy-inv="${esc(i.invite)}">${icon('copy', 'sm')}Kopieren</button>
+          <div class="grow"><div class="t" style="font-weight:650">${esc(i.workspaceName)}</div><div class="code">${esc(i.code)}</div>
+            <div class="mono invite faint" title="Nur nötig, wenn der Code allein nicht gefunden wird">Notfalls: ${esc(i.invite)}</div></div>
+          <div class="act-row"><button type="button" class="btn sm" data-copy-inv="${esc(i.code)}">${icon('copy', 'sm')}Code kopieren</button>
           <button type="button" class="icon-btn bordered" data-new-inv="${i.workspaceId}" title="Neuen Code erzeugen (alter wird ungültig)">${icon('undo')}</button></div></li>`).join('')}</ul>` : ''}
       </div></div>`;
   }
@@ -1878,7 +2028,7 @@
   // ───────────── Start ─────────────
   async function boot() {
     hydrateIcons();
-    $('#modeLabel').textContent = api.isPreview ? 'Vorschau · Demodaten' : 'v2.1 · Daten auf diesem PC';
+    $('#modeLabel').textContent = api.isPreview ? 'Vorschau · Demodaten' : 'v2.2 · Daten auf diesem PC';
     const bar = $('#splashBar'), step = $('#splashStep'), time = $('#splashTime');
     const t0 = performance.now();
     const iv = setInterval(() => (time.textContent = secs(performance.now() - t0)), 30);

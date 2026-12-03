@@ -5,6 +5,7 @@ mod auth;
 mod commands;
 mod db;
 mod error;
+mod import;
 mod remote;
 
 use std::collections::HashMap;
@@ -49,7 +50,11 @@ async fn toggle_fullscreen(window: tauri::WebviewWindow) -> Result<bool, String>
 fn main() {
     tauri::Builder::default()
         .setup(|app| {
-            let dir = app.path().app_data_dir()?;
+            // STOCKROOM_DATA_DIR: eigener Datenordner (z. B. für Tests), sonst %APPDATA%\com.stockroom.app
+            let dir = match std::env::var_os("STOCKROOM_DATA_DIR") {
+                Some(d) if !d.is_empty() => PathBuf::from(d),
+                _ => app.path().app_data_dir()?,
+            };
             std::fs::create_dir_all(&dir)?;
             let conn = db::open(&dir.join("stockroom.db"))?;
             app.manage(AppState {
@@ -118,6 +123,8 @@ fn main() {
             commands::list_catalog,
             commands::save_catalog_item,
             commands::delete_catalog_item,
+            commands::import_materials,
+            import::parse_import,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Stockroom");

@@ -258,5 +258,15 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+
+    if version < 11 {
+        // Seriennummer pro Material (z. B. Funkgerät, Messgerät).
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE materials ADD COLUMN serial TEXT NOT NULL DEFAULT '';
+             PRAGMA user_version = 11;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
