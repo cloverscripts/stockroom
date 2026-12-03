@@ -1,0 +1,23 @@
+name: Windows release build
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: stockroom/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --release --locked --features tauri/custom-protocol
+      - name: Prepare Windows download
+        run: Copy-Item target/release/stockroom.exe Stockroom.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Stockroom-Windows-x64
+          path: stockroom/src-tauri/Stockroom.exe
+          if-no-files-found: error

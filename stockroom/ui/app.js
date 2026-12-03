@@ -2053,7 +2053,7 @@
   // ───────────── Start ─────────────
   async function boot() {
     hydrateIcons();
-    $('#modeLabel').textContent = api.isPreview ? 'Vorschau · Demodaten' : 'v2.2 · Daten auf diesem PC';
+    $('#modeLabel').textContent = api.isPreview ? 'Vorschau · Demodaten' : 'v2.3.1 · Daten auf diesem PC';
     const bar = $('#splashBar'), step = $('#splashStep'), time = $('#splashTime');
     const t0 = performance.now();
     const iv = setInterval(() => (time.textContent = secs(performance.now() - t0)), 30);
