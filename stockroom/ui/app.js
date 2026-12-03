@@ -1122,7 +1122,7 @@
           kids.forEach((k, i) => M.animate(k, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 420, delay: Math.min(i, 30) * 18 }));
         };
         stage.addEventListener('click', async (e) => {
-          const card = e.target.closest('[data-theme]');
+          const card = e.target.closest('.th-card[data-theme]'); // nicht <html data-theme> vom Farbschema
           if (card) {
             theme = card.dataset.theme; // Suchbegriff bleibt stehen und filtert gleich die Artikel der Branche
             api.call('set_setting', { key, value: theme }).catch(() => {});
