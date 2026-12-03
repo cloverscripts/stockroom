@@ -305,12 +305,15 @@ window.SR_EXT = (SR) => {
     ['notes', 'Bemerkung', [/bemerk/i, /notiz/i, /hinweis/i]],
   ];
   const cellStr = (v) => (v == null ? '' : String(v).trim());
-  const HDR_ID = /^\s*ger(ä|ae)te[\s._-]?id\s*$/i;
+  // Anleitungsblätter erwähnen die Geräte-ID ebenfalls. Nur Spaltenüberschriften zählen.
+  const deviceHeader = (rows) => rows.slice(0, 15).findIndex((r) =>
+    r.some((v) => /^ger(?:ä|ae)te[ _-]?id$/i.test(cellStr(v))) &&
+    r.some((v) => /^(bezeichnung|art|typ|material)$/i.test(cellStr(v))));
+  G.findDeviceSheet = (sheets) => sheets.find((s) => deviceHeader(s.rows) >= 0);
   const findHeader = (rows) => {
-    for (let i = 0; i < Math.min(rows.length, 15); i++) {
-      if ((rows[i] || []).some((c) => HDR_ID.test(cellStr(c)) || /^\s*bezeichnung\s*$/i.test(cellStr(c)))) return i;
-    }
-    return 0;
+    const header = deviceHeader(rows);
+    if (header >= 0) return header;
+    return Math.max(0, rows.slice(0, 15).findIndex((r) => r.some((c) => /ger(ä|ae)te.?id|bezeichnung/i.test(cellStr(c)))));
   };
   const autoMap = (head) => {
     const used = new Set(), map = {};
@@ -322,8 +325,9 @@ window.SR_EXT = (SR) => {
     }
     return map;
   };
-  G.importDevices = (pre) => {
-    const st = { sheets: [], sheet: null, hdr: 0, map: {} };
+  G.importDevices = (sheets = [], sheet = null, printAfter = false) => {
+    const st = { sheets, sheet, hdr: 0, map: {} };
+    let loadId = 0;
     const dataRows = () => {
       const out = [];
       st.sheet.rows.slice(st.hdr + 1).forEach((r, i) => {
@@ -364,24 +368,22 @@ window.SR_EXT = (SR) => {
       subtitle: 'Excel (.xlsx, .xls, .ods) oder CSV · eine Zeile = ein Gerät',
       body: '<div class="field"><label for="dImpFile">Datei</label><input id="dImpFile" type="file" accept=".xlsx,.xlsm,.xls,.ods,.csv,.txt"></div><div id="dImpStage" class="muted">Bitte eine Datei wählen.</div>',
       onOpen: (form) => {
-        const pick = () => st.sheets.find((s) => s.rows.slice(0, 15).some((r) => (r || []).some((c) => HDR_ID.test(cellStr(c))))) || st.sheets[0];
-        if (pre) {
-          st.sheets = pre.sheets; st.sheet = pick();
-          $('#dImpFile', form).closest('.field').innerHTML = `<p>Datei <b>${esc(pre.name)}</b> · Blatt „${esc(st.sheet.name)}“</p>`;
-          paintStage(form);
-          return;
-        }
+        if (st.sheet) paintStage(form);
         $('#dImpFile', form).addEventListener('change', async (e) => {
           const f = e.target.files[0];
           if (!f) return;
+          const id = ++loadId;
+          st.sheet = null;
           const stage = $('#dImpStage', form);
           stage.textContent = 'Lese Datei …';
           try {
             const data = Array.from(new Uint8Array(await f.arrayBuffer()));
-            st.sheets = await call('parse_import', { name: f.name, data });
-            st.sheet = pick();
+            const parsed = await call('parse_import', { name: f.name, data });
+            if (id !== loadId || !form.isConnected) return;
+            st.sheets = parsed;
+            st.sheet = G.findDeviceSheet(st.sheets) || st.sheets[0];
             paintStage(form);
-          } catch (err) { stage.textContent = String(err); }
+          } catch (err) { if (id === loadId) stage.textContent = String(err); }
         });
       },
       onSubmit: async (v) => {
@@ -392,6 +394,13 @@ window.SR_EXT = (SR) => {
         const errs = r.errors.length ? ` · ${r.errors.length} fehlerhaft (z. B. Zeile ${r.errors[0][0]}: ${r.errors[0][1]})` : '';
         toast(`${r.created} Geräte neu, ${r.updated} aktualisiert, ${r.skipped} übersprungen, ${r.types} neue Arten${errs}`, { err: r.errors.length > 0 });
         SR.go('devices');
+        if (printAfter) {
+          const codes = new Set(rows.map(({ row }) => key(row.code)));
+          call('list_devices', { workspaceId: state.workspaceId }).then((devices) => {
+            const labels = devices.filter((d) => codes.has(key(d.code))).map(deviceLabel);
+            if (labels.length) chooseLabels(labels);
+          }).catch(SR.fail);
+        }
       },
     });
   };

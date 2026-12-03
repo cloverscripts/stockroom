@@ -1057,7 +1057,7 @@
     const cur = () => THEMES.find((t) => t.id === theme);
 
     const pickerHtml = () => `<div class="th-grid" id="thGrid">${THEMES.map((t, i) => `
-      <button type="button" class="th-card ${t.id === theme ? 'on' : ''}" data-theme="${t.id}" data-q="${esc((t.name + ' ' + t.desc + ' ' + t.items.map((x) => x.name).join(' ')).toLowerCase())}">
+      <button type="button" class="th-card ${t.id === theme ? 'on' : ''}" data-catalog-theme="${t.id}" data-q="${esc((t.name + ' ' + t.desc + ' ' + t.items.map((x) => x.name).join(' ')).toLowerCase())}">
         <span class="th-n mono">${String(i + 1).padStart(2, '0')}</span>
         <b>${esc(t.name)}</b><small>${esc(t.desc)}</small><span class="th-count mono">${t.items.length} Teile</span></button>`).join('')}</div>`;
     const listHtml = () => {
@@ -1122,14 +1122,11 @@
           kids.forEach((k, i) => M.animate(k, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 420, delay: Math.min(i, 30) * 18 }));
         };
         stage.addEventListener('click', async (e) => {
-          const card = e.target.closest('.th-card[data-theme]'); // nicht <html data-theme> vom Farbschema
+          const card = e.target.closest('button[data-catalog-theme]');
           if (card) {
-            theme = card.dataset.theme; // Suchbegriff bleibt stehen und filtert gleich die Artikel der Branche
+            theme = card.dataset.catalogTheme; $('#catQ', form).value = '';
             api.call('set_setting', { key, value: theme }).catch(() => {});
-            paint();
-            // Suchbegriff passte nur zur Branche, nicht zu Artikeln: ganze Liste zeigen
-            if (!$$('.cat-item', stage).some((it) => it.style.display !== 'none')) { $('#catQ', form).value = ''; filter(); }
-            return;
+            return paint();
           }
           const del = e.target.closest('[data-del-tpl]');
           if (del) {
@@ -1255,6 +1252,7 @@
         <div id="impStage"></div>
         ${!api.isPreview && !asRequest() ? '<label class="check import-labels"><input type="checkbox" name="labels">Nach dem Import QR-Codes für diese Datei auswählen</label>' : ''}`,
       onOpen(form, close) {
+        let loadId = 0;
         const stage = $('#impStage', form), drop = $('#impDrop', form);
         const paint = () => {
           const rows = sheets[sheetIdx].rows, head = rows[headerRow] || [];
@@ -1278,18 +1276,24 @@
         };
         const load = async (file) => {
           if (!file) return;
+          const id = ++loadId;
+          sheets = null;
+          stage.replaceChildren();
           if (file.size > 15 * 1024 * 1024) return fail('Die Datei ist zu groß (höchstens 15 MB).');
           $('#impName', form).textContent = `${file.name} wird gelesen …`;
           try {
             const data = Array.from(new Uint8Array(await file.arrayBuffer()));
-            sheets = await api.call('parse_import', { name: file.name, data });
-            // Geräteliste (Spalte „Geräte-ID“, eine Zeile = ein Gerät) → Geräte-Import statt Material-Import
-            const isDev = (s) => s.rows.slice(0, 15).some((r) => (r || []).some((c) => /^\s*ger(ä|ae)te[\s._-]?id\s*$/i.test(cellText(c))));
-            if (window.SR.G && window.SR.G.importDevices && sheets.some(isDev)) {
-              close();
-              toast('Geräteliste erkannt (Spalte „Geräte-ID“) – Import als Einzelgeräte mit TÜV.');
-              return window.SR.G.importDevices({ sheets, name: file.name });
+            const parsed = await api.call('parse_import', { name: file.name, data });
+            if (id !== loadId || !form.isConnected) return;
+            const deviceSheet = window.SR.G.findDeviceSheet(parsed);
+            if (deviceSheet) {
+              if (asRequest()) throw 'Einzelgeräte bitte am Lager-PC mit Schreibrechten importieren.';
+              const printLabels = !!form.elements.labels?.checked;
+              await close();
+              window.SR.G.importDevices(parsed, deviceSheet, printLabels);
+              return;
             }
+            sheets = parsed;
             // bestes Tabellenblatt: meiste bekannte Spaltennamen, Anleitungs-Blätter zuletzt
             const score = (s) => { const h = impHeaderRow(s.rows); const known = Object.keys(impAutoMap(s.rows[h] || [])).length;
               return (/anleitung|hinweis|info|start|readme/i.test(s.name) ? -1e6 : 0) + known * 1e4 + Math.min(s.rows.length, 9999); };
@@ -1297,7 +1301,7 @@
             headerRow = impHeaderRow(sheets[sheetIdx].rows); map = impAutoMap(sheets[sheetIdx].rows[headerRow] || []);
             $('#impName', form).textContent = `${file.name} · ${plural(sheets.length, 'Tabellenblatt', 'Tabellenblätter')}`;
             paint();
-          } catch (e) { sheets = null; stage.innerHTML = ''; $('#impName', form).textContent = file.name; fail(e); }
+          } catch (e) { if (id !== loadId || !form.isConnected) return; sheets = null; stage.innerHTML = ''; $('#impName', form).textContent = file.name; fail(e); }
         };
         $('#impFile', form).addEventListener('change', (e) => load(e.target.files[0]));
         drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
@@ -2052,7 +2056,7 @@
   // ───────────── Start ─────────────
   async function boot() {
     hydrateIcons();
-    $('#modeLabel').textContent = api.isPreview ? 'Vorschau · Demodaten' : 'v2.2 · Daten auf diesem PC';
+    $('#modeLabel').textContent = api.isPreview ? 'Vorschau · Demodaten' : 'v2.3.1 · Daten auf diesem PC';
     const bar = $('#splashBar'), step = $('#splashStep'), time = $('#splashTime');
     const t0 = performance.now();
     const iv = setInterval(() => (time.textContent = secs(performance.now() - t0)), 30);
