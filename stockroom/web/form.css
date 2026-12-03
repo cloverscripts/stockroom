@@ -1,0 +1,22 @@
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f5f7; color: #16181d; }
+main { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
+h1 { font-size: 1.35rem; margin: 4px 0 18px; }
+label, fieldset, .sig { display: block; margin: 0 0 14px; }
+label { font-weight: 600; font-size: .92rem; }
+input, textarea { display: block; width: 100%; margin-top: 4px; padding: 11px 12px; font: inherit; border: 1px solid #c9ccd3; border-radius: 10px; background: #fff; }
+input:focus, textarea:focus { outline: 2px solid #2b6cdf; border-color: transparent; }
+fieldset { border: 1px solid #d8dbe1; border-radius: 12px; padding: 10px 12px 12px; background: #fff; }
+legend { font-weight: 700; padding: 0 4px; }
+.row { display: grid; grid-template-columns: 1fr 76px 40px; gap: 8px; margin-bottom: 8px; }
+.row input { margin: 0; }
+button { font: inherit; border-radius: 10px; border: 1px solid #c9ccd3; background: #fff; padding: 10px 12px; cursor: pointer; }
+.x { padding: 0; font-size: 1.3rem; line-height: 1; }
+.sig span { display: block; font-weight: 600; font-size: .92rem; margin-bottom: 4px; }
+canvas { display: block; width: 100%; height: auto; aspect-ratio: 3 / 1; background: #fff; border: 2px dashed #9aa0ab; border-radius: 12px; touch-action: none; }
+.sig button { margin-top: 6px; font-size: .9rem; }
+.go { width: 100%; background: #1f5fd1; color: #fff; border: 0; font-weight: 700; padding: 14px; font-size: 1.05rem; }
+.hint { color: #5b6170; font-size: .82rem; }
+.ok { background: #e5f6ea; border: 1px solid #9fd8b0; padding: 14px; border-radius: 12px; }
+.err { background: #fdeaea; border: 1px solid #f0a5a5; padding: 12px; border-radius: 12px; }
+.hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }

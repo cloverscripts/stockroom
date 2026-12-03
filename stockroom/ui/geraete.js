@@ -1,0 +1,752 @@
+// Zusatz-Seiten: Geräte (Einzelgeräte mit TÜV), Lager-Scan (Ausgabe/Rücknahme), Anforderungen.
+// app.js ruft window.SR_EXT(SR) mit seinen Hilfsfunktionen auf.
+window.SR_EXT = (SR) => {
+  const { $, $$, esc, icon, call, toast, state } = SR;
+  const view = () => $('#view');
+  ['list_devices', 'list_material_requests', 'scan_device'].forEach((c) => SR.WS_CMDS.add(c));
+  const G = (SR.G = {});
+
+  G.DST = {
+    available: { label: 'Verfügbar', cls: '' },
+    out: { label: 'Ausgegeben', cls: 'fill' },
+    repair: { label: 'In Reparatur', cls: 'line' },
+    tuev: { label: 'Beim TÜV', cls: 'line' },
+    retired: { label: 'Ausgesondert', cls: 'line' },
+  };
+  G.todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  G.de = (iso) => (iso ? iso.slice(0, 10).split('-').reverse().join('.') : '');
+  // TÜV-Lage: none | ok | soon (≤ 30 Tage) | over (abgelaufen)
+  G.tuev = (d) => {
+    if (!d.tuevDue) return { k: 'none', text: 'keine Prüfung' };
+    const t = G.todayIso();
+    const in30 = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+    if (d.tuevDue < t) return { k: 'over', text: `abgelaufen ${G.de(d.tuevDue)}` };
+    if (d.tuevDue <= in30) return { k: 'soon', text: `fällig ${G.de(d.tuevDue)}` };
+    return { k: 'ok', text: G.de(d.tuevDue) };
+  };
+  G.tuevCell = (d) => { const t = G.tuev(d); return `<span class="tuev tuev-${t.k}">${esc(t.text)}</span>`; };
+  G.badge = (d) => { const s = G.DST[d.status] || G.DST.available; return `<span class="badge ${s.cls}">${s.label}</span>`; };
+
+  // ───────────── Seite „Geräte“ ─────────────
+  const vs = (state.dev = state.dev || { q: '', f: 'all', type: '' });
+  async function renderDevices(gate) {
+    const list = await call('list_devices');
+    if (!(await gate())) return false;
+    G.devices = list;
+    const over = list.filter((d) => d.status !== 'retired' && G.tuev(d).k === 'over');
+    const soon = list.filter((d) => d.status !== 'retired' && G.tuev(d).k === 'soon');
+    const types = [...new Set(list.map((d) => d.materialName))].sort((a, b) => a.localeCompare(b, 'de'));
+    const write = SR.canWrite() && !SR.asRequest();
+    SR.setHeader(`${list.length} Geräte · ${types.length} Arten · ${list.filter((d) => d.status === 'out').length} ausgegeben`,
+      `${write ? `<button class="btn" id="devImport"><i data-icon="upload"></i>Geräteliste importieren</button>` : ''}
+       <button class="btn" id="devLabels"><i data-icon="printer"></i>QR-Etiketten</button>
+       ${write ? `<button class="btn primary" id="devNew"><i data-icon="plus"></i>Gerät anlegen</button>` : ''}`);
+    if (!list.length) {
+      view().innerHTML = `<div class="panel empty" data-reveal><div class="big">00</div><h3>Noch keine Einzelgeräte</h3>
+        <p>Importieren Sie Ihre Geräteliste aus Excel (eine Zeile = ein Gerät, mit Geräte-ID, Seriennummer und TÜV-Termin) oder legen Sie Geräte einzeln an.</p></div>`;
+      wireDeviceHeader();
+      return;
+    }
+    if (vs.type && !types.includes(vs.type)) vs.type = '';
+    const count = (f) => list.filter(filterFn(f)).length;
+    view().innerHTML = `
+      ${over.length || soon.length ? `<div class="banner" data-reveal role="status"><div class="grow">
+        <b>${over.length ? `${over.length} Geräte mit abgelaufenem TÜV` : ''}${over.length && soon.length ? ' · ' : ''}${soon.length ? `${soon.length} in den nächsten 30 Tagen fällig` : ''}</b>
+        <span>Abgelaufene Geräte lassen sich nicht ausgeben.</span></div><button class="btn sm" id="devShowTuev">Anzeigen</button></div>` : ''}
+      <div class="toolbar" data-reveal>
+        <div class="search">${icon('search')}<input id="devSearch" type="search" aria-label="Geräte suchen" placeholder="Geräte-ID, Seriennummer, Person …" value="${esc(vs.q)}" /></div>
+        <div class="seg" id="devSeg" role="group" aria-label="Nach Status filtern">
+          ${[['all', 'Alle'], ['available', 'Verfügbar'], ['out', 'Ausgegeben'], ['tuevdue', 'TÜV fällig'], ['away', 'Reparatur/TÜV']]
+            .map(([k, l]) => `<button data-f="${k}">${l}<span class="count">${count(k)}</span></button>`).join('')}
+        </div>
+        <select id="devType" class="select-sm" aria-label="Nach Geräte-Art filtern"><option value="">Alle Arten</option>
+          ${types.map((t) => `<option ${t === vs.type ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+      </div>
+      <div class="panel table-wrap" data-reveal><table>
+        <thead><tr><th><input type="checkbox" id="devAll" aria-label="Alle auswählen"></th><th>Geräte-ID</th><th>Art</th><th>Seriennummer</th><th>TÜV</th><th>Status</th><th>Bei</th><th><span class="sr-only">Aktionen</span></th></tr></thead>
+        <tbody id="devBody"></tbody></table></div>`;
+    const paint = () => {
+      $$('#devSeg button').forEach((b) => { const on = b.dataset.f === vs.f; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+      const q = vs.q.toLowerCase();
+      const rows = list.filter(filterFn(vs.f)).filter((d) => !vs.type || d.materialName === vs.type)
+        .filter((d) => !q || `${d.code} ${d.serial} ${d.materialName} ${d.model} ${d.holderName || ''} ${d.notes}`.toLowerCase().includes(q));
+      G.shown = rows;
+      $('#devBody').innerHTML = rows.length ? rows.slice(0, 1500).map((d) => `<tr>
+          <td><input type="checkbox" class="devSel" value="${d.id}" aria-label="${esc(d.code)} auswählen"></td>
+          <td><b class="mono">${esc(d.code)}</b></td>
+          <td><div class="cell-t">${esc(d.materialName)}</div><div class="cell-s">${esc([d.model, d.notes].filter(Boolean).join(' · '))}</div></td>
+          <td class="mono">${esc(d.serial)}</td>
+          <td class="nw">${G.tuevCell(d)}</td>
+          <td>${G.badge(d)}</td>
+          <td>${d.holderName ? `${esc(d.holderName)}<div class="cell-s">seit ${G.de(d.outSince)}</div>` : '<span class="faint">—</span>'}</td>
+          <td class="actions">${write ? `<button class="icon-btn" data-dev="status" data-id="${d.id}" title="Status / TÜV">${icon('sliders')}</button>
+            <button class="icon-btn" data-dev="edit" data-id="${d.id}" title="Bearbeiten">${icon('edit')}</button>
+            <button class="icon-btn" data-dev="delete" data-id="${d.id}" title="Löschen">${icon('trash')}</button>` : ''}</td></tr>`).join('')
+        : '<tr><td colspan="8"><div class="empty-sm">Kein Gerät gefunden.</div></td></tr>';
+    };
+    paint();
+    $('#devSearch').addEventListener('input', (e) => { vs.q = e.target.value; paint(); });
+    $('#devSeg').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { vs.f = b.dataset.f; paint(); } });
+    $('#devType').addEventListener('change', (e) => { vs.type = e.target.value; paint(); });
+    $('#devAll').addEventListener('change', (e) => $$('.devSel').forEach((c) => (c.checked = e.target.checked)));
+    const st = $('#devShowTuev'); if (st) st.onclick = () => { vs.f = 'tuevdue'; paint(); };
+    $('#devBody').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-dev]'); if (!b) return;
+      const d = list.find((x) => x.id === Number(b.dataset.id));
+      if (b.dataset.dev === 'edit') G.deviceForm(d);
+      if (b.dataset.dev === 'status') G.statusForm(d);
+      if (b.dataset.dev === 'delete') G.deleteDevice(d);
+    });
+    wireDeviceHeader();
+  }
+  function filterFn(f) {
+    if (f === 'available' || f === 'out') return (d) => d.status === f;
+    if (f === 'tuevdue') return (d) => d.status !== 'retired' && ['over', 'soon'].includes(G.tuev(d).k);
+    if (f === 'away') return (d) => d.status === 'repair' || d.status === 'tuev';
+    return () => true;
+  }
+  function wireDeviceHeader() {
+    const n = $('#devNew'); if (n) n.onclick = () => G.deviceForm(null);
+    const i = $('#devImport'); if (i) i.onclick = () => G.importDevices();
+    const l = $('#devLabels'); if (l) l.onclick = () => {
+      const sel = $$('.devSel:checked').map((c) => Number(c.value));
+      G.printLabels(sel.length ? (G.devices || []).filter((d) => sel.includes(d.id)) : G.shown || G.devices || []);
+    };
+  }
+  SR.VIEWS.devices = { title: 'Geräte', render: renderDevices };
+
+  // ───────────── Gerät anlegen/bearbeiten, Status, Löschen ─────────────
+  const fld = (id, name, label, val = '', extra = '') => `<div class="field"><label for="${id}">${label}</label><input id="${id}" name="${name}" value="${esc(val)}" ${extra}></div>`;
+  G.deviceForm = async (d) => {
+    const mats = await call('list_materials');
+    SR.modal({
+      title: d ? `Gerät ${d.code}` : 'Gerät anlegen', direct: true,
+      body: `<div class="grid2">${fld('dv-code', 'code', 'Geräte-ID (= QR-Inhalt)', d && d.code, 'required placeholder="z. B. ZIR 29"')}
+        ${fld('dv-type', 'materialName', 'Art / Bezeichnung', d && d.materialName, 'required list="dv-types" placeholder="z. B. ZIR-Receiver"')}</div>
+        <datalist id="dv-types">${mats.map((m) => `<option value="${esc(m.name)}">`).join('')}</datalist>
+        <div class="grid2">${fld('dv-sn', 'serial', 'Seriennummer', d && d.serial)}${fld('dv-model', 'model', 'Modell', d && d.model)}</div>
+        <div class="grid2">${fld('dv-maker', 'maker', 'Hersteller', d && d.maker)}${fld('dv-loc', 'location', 'Standort', d && d.location)}</div>
+        <div class="grid2">${fld('dv-tuev', 'tuevDue', 'Nächster TÜV (leer = keine Prüfung nötig)', d && d.tuevDue, 'type="date"')}
+        ${fld('dv-cond', 'condition', 'Zustand', d ? d.condition : 'Gut', 'list="dv-conds"')}</div>
+        <datalist id="dv-conds"><option value="Neu"><option value="Gut"><option value="Gebraucht"><option value="Defekt"></datalist>
+        ${fld('dv-notes', 'notes', 'Bemerkung', d && d.notes)}`,
+      onSubmit: async (v) => {
+        await call('save_device', { input: { id: d ? d.id : null, workspaceId: state.workspaceId, ...v, status: d && d.status !== 'out' ? d.status : 'available' } });
+        toast(d ? 'Gerät gespeichert' : 'Gerät angelegt');
+        SR.refresh();
+      },
+    });
+  };
+  G.statusForm = (d) => {
+    const opts = Object.entries(G.DST).filter(([k]) => k !== 'out');
+    SR.modal({
+      title: `Status: ${d.code}`, subtitle: esc(d.materialName), direct: true,
+      body: d.status === 'out' ? `<p class="muted">Dieses Gerät ist bei <b>${esc(d.holderName || '')}</b>. Bitte zuerst im Lager-Scan zurücknehmen.</p>` : `
+        <div class="field"><label for="ds-st">Status</label><select id="ds-st" name="status">${opts.map(([k, s]) => `<option value="${k}" ${k === d.status ? 'selected' : ''}>${s.label}</option>`).join('')}</select></div>
+        ${fld('ds-tuev', 'tuevDue', 'Nächster TÜV-Termin (nach bestandener Prüfung neu eintragen)', d.tuevDue || '', 'type="date"')}
+        ${fld('ds-note', 'note', 'Notiz (z. B. Versandnummer)', '')}`,
+      hideFooter: d.status === 'out',
+      onSubmit: async (v) => {
+        await call('set_device_status', { id: d.id, status: v.status, note: v.note, tuevDue: v.tuevDue || '' });
+        toast(`${d.code}: ${G.DST[v.status].label}`);
+        SR.refresh();
+      },
+    });
+  };
+  G.deleteDevice = async (d) => {
+    if (!(await SR.confirmDialog(`Gerät ${d.code} löschen?`, 'Das Gerät verschwindet aus der Liste. Der Verlauf bleibt erhalten.'))) return;
+    try { await call('delete_device', { id: d.id }); toast('Gerät gelöscht'); SR.refresh(); } catch (e) { SR.fail(e); }
+  };
+
+  // ───────────── QR-Etiketten drucken ─────────────
+  G.printLabels = async (list) => {
+    if (!list.length) return toast('Keine Geräte ausgewählt.', { err: true });
+    if (list.length > 2000) return toast('Bitte höchstens 2000 Etiketten auf einmal drucken.', { err: true });
+    const svgs = await call('qr_svgs', { texts: list.map((d) => d.code) });
+    const old = document.getElementById("printLabels"); if (old) old.remove();
+    const box = document.createElement("div");
+    box.id = 'printLabels';
+    box.innerHTML = list.map((d, i) => `<div class="label">${svgs[i]}<div class="lt"><b>${esc(d.code)}</b><span>${esc(d.materialName)}</span>${d.serial ? `<span>SN ${esc(d.serial)}</span>` : ''}</div></div>`).join('');
+    document.body.appendChild(box);
+    document.body.classList.add('printing-labels');
+    const done = () => { document.body.classList.remove('printing-labels'); box.remove(); window.removeEventListener('afterprint', done); };
+    window.addEventListener('afterprint', done);
+    setTimeout(() => window.print(), 120);
+  };
+
+  // ───────────── Geräteliste importieren (eine Zeile = ein Gerät) ─────────────
+  const FIELDS = [
+    ['code', 'Geräte-ID', [/ger(ä|ae)te.?id/i, /inventar.?n/i, /^id$/i, /qr/i]],
+    ['materialName', 'Art / Bezeichnung', [/bezeichnung/i, /^art$/i, /typ/i, /material/i]],
+    ['serial', 'Seriennummer', [/serien/i, /^sn$/i]],
+    ['model', 'Modell', [/modell/i]],
+    ['maker', 'Hersteller', [/hersteller/i]],
+    ['location', 'Standort', [/standort/i, /lagerort/i]],
+    ['condition', 'Zustand', [/zustand/i]],
+    ['status', 'Status', [/^status/i]],
+    ['tuevDue', 'TÜV-Termin', [/t(ü|ue)v/i, /pr(ü|ue)fung/i]],
+    ['notes', 'Bemerkung', [/bemerk/i, /notiz/i, /hinweis/i]],
+  ];
+  const cellStr = (v) => (v == null ? '' : String(v).trim());
+  const findHeader = (rows) => {
+    for (let i = 0; i < Math.min(rows.length, 15); i++) {
+      if ((rows[i] || []).some((c) => /ger(ä|ae)te.?id|bezeichnung/i.test(cellStr(c)))) return i;
+    }
+    return 0;
+  };
+  const autoMap = (head) => {
+    const used = new Set(), map = {};
+    for (const [key, , res] of FIELDS) {
+      for (const re of res) {
+        const i = head.findIndex((h, j) => !used.has(j) && re.test(cellStr(h)));
+        if (i >= 0) { map[key] = i; used.add(i); break; }
+      }
+    }
+    return map;
+  };
+  G.importDevices = () => {
+    const st = { sheets: [], sheet: null, hdr: 0, map: {} };
+    const dataRows = () => {
+      const out = [];
+      st.sheet.rows.slice(st.hdr + 1).forEach((r, i) => {
+        const row = {};
+        for (const [k] of FIELDS) if (st.map[k] != null) row[k] = cellStr(r[st.map[k]]) || null;
+        if (row.code || row.materialName) out.push({ line: st.hdr + 2 + i, row });
+      });
+      return out;
+    };
+    const paintStage = (form) => {
+      st.hdr = findHeader(st.sheet.rows);
+      const head = st.sheet.rows[st.hdr] || [];
+      st.map = autoMap(head);
+      const rows = dataRows();
+      const types = new Set(rows.map((x) => x.row.materialName).filter(Boolean));
+      const withTuev = rows.filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.row.tuevDue || '')).length;
+      const missing = rows.filter((x) => !x.row.code).length;
+      const opt = (k) => '<select data-dmap="' + k + '"><option value="">— nicht übernehmen —</option>' +
+        head.map((h, i) => '<option value="' + i + '"' + (st.map[k] === i ? ' selected' : '') + '>' + esc(cellStr(h) || 'Spalte ' + (i + 1)) + '</option>').join('') + '</select>';
+      const sheetSel = st.sheets.length > 1
+        ? '<div class="field"><label for="dImpSheet">Tabellenblatt</label><select id="dImpSheet">' +
+          st.sheets.map((s, i) => '<option value="' + i + '"' + (s === st.sheet ? ' selected' : '') + '>' + esc(s.name) + '</option>').join('') + '</select></div>' : '';
+      const preview = rows.slice(0, 8).map((x) => '<tr><td class="mono">' + esc(x.row.code || '') + '</td><td>' + esc(x.row.materialName || '') +
+        '</td><td class="mono">' + esc(x.row.serial || '') + '</td><td>' + esc(x.row.tuevDue || '') + '</td><td>' + esc(x.row.status || '') + '</td></tr>').join('');
+      $('#dImpStage', form).innerHTML = sheetSel +
+        '<p id="dImpSum"><b>' + rows.length + ' Geräte</b> in ' + types.size + ' Arten · ' + withTuev + ' mit TÜV-Termin' +
+        (missing ? ' · <span class="tuev tuev-over">' + missing + ' ohne Geräte-ID</span>' : '') + '</p>' +
+        '<div class="map-grid">' + FIELDS.map(([k, label]) => '<label>' + label + opt(k) + '</label>').join('') + '</div>' +
+        '<div class="radio-row"><label><input type="radio" name="mode" value="skip" checked> vorhandene Geräte-IDs überspringen</label>' +
+        '<label><input type="radio" name="mode" value="update"> vorhandene aktualisieren</label></div>' +
+        '<div class="table-wrap imp-prev"><table><thead><tr><th>Geräte-ID</th><th>Art</th><th>Seriennr.</th><th>TÜV</th><th>Status</th></tr></thead><tbody>' + preview + '</tbody></table></div>';
+      const ss = $('#dImpSheet', form);
+      if (ss) ss.onchange = () => { st.sheet = st.sheets[Number(ss.value)]; paintStage(form); };
+      $$('[data-dmap]', form).forEach((s) => (s.onchange = () => { st.map[s.dataset.dmap] = s.value === '' ? null : Number(s.value); }));
+    };
+    return SR.modal({
+      title: 'Geräteliste importieren', wide: true, direct: true, submit: 'Importieren',
+      subtitle: 'Excel (.xlsx, .xls, .ods) oder CSV · eine Zeile = ein Gerät',
+      body: '<div class="field"><label for="dImpFile">Datei</label><input id="dImpFile" type="file" accept=".xlsx,.xlsm,.xls,.ods,.csv,.txt"></div><div id="dImpStage" class="muted">Bitte eine Datei wählen.</div>',
+      onOpen: (form) => {
+        $('#dImpFile', form).addEventListener('change', async (e) => {
+          const f = e.target.files[0];
+          if (!f) return;
+          const stage = $('#dImpStage', form);
+          stage.textContent = 'Lese Datei …';
+          try {
+            const data = Array.from(new Uint8Array(await f.arrayBuffer()));
+            st.sheets = await call('parse_import', { name: f.name, data });
+            st.sheet = st.sheets.find((s) => s.rows.slice(0, 15).some((r) => r.some((c) => /ger(ä|ae)te.?id/i.test(cellStr(c))))) || st.sheets[0];
+            paintStage(form);
+          } catch (err) { stage.textContent = String(err); }
+        });
+      },
+      onSubmit: async (v) => {
+        if (!st.sheet) throw ('Bitte zuerst eine Datei wählen.');
+        const rows = dataRows();
+        if (!rows.length) throw ('Keine Geräte in der Tabelle gefunden.');
+        const r = await call('import_devices', { workspaceId: state.workspaceId, rows: rows.map((x) => x.row), mode: v.mode, firstLine: st.hdr + 2 });
+        const errs = r.errors.length ? ` · ${r.errors.length} fehlerhaft (z. B. Zeile ${r.errors[0][0]}: ${r.errors[0][1]})` : '';
+        toast(`${r.created} Geräte neu, ${r.updated} aktualisiert, ${r.skipped} übersprungen, ${r.types} neue Arten${errs}`, { err: r.errors.length > 0 });
+        SR.go('devices');
+      },
+    });
+  };
+
+  // ───────────── Lager-Scan: Ausgabe / Rücknahme ─────────────
+  const key = (s) => String(s || '').toUpperCase().replace(/[^0-9A-ZÄÖÜ]/g, '');
+  const swapYZ = (k) => k.replace(/[YZ]/g, (c) => (c === 'Y' ? 'Z' : 'Y'));
+  let audio = null;
+  G.beep = (ok) => {
+    try {
+      audio = audio || new AudioContext();
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = ok ? 1320 : 220; o.type = ok ? 'sine' : 'square';
+      g.gain.value = 0.06; o.connect(g); g.connect(audio.destination);
+      o.start(); o.stop(audio.currentTime + (ok ? 0.08 : 0.3));
+    } catch (_) { /* ohne Ton */ }
+  };
+  // Zustand: vorgang = offener Vorgang (Anfrage) oder null; lines = gescannte Geräte + Verbrauchsmaterial
+  const ls = (state.lager = state.lager || { mode: 'out', vorgang: null, recipientId: null, lines: [], defect: {} });
+  const resetLager = () => Object.assign(ls, { vorgang: null, recipientId: null, lines: [], defect: {} });
+  G.startIssue = async (req) => {
+    resetLager(); ls.mode = 'out';
+    try { if (req) ls.vorgang = await call('open_vorgang', { workspaceId: state.workspaceId, reference: req.number }); } catch (e) { SR.fail(e); }
+    if (ls.vorgang) ls.recipientId = ls.vorgang.request.firmId || ls.vorgang.request.workerId || null;
+    SR.go('lager');
+  };
+  // gescannt je Material in dieser Übergabe
+  const scannedQty = (mid) => ls.lines.filter((l) => l.materialId === mid).reduce((s, l) => s + (l.quantity || 1), 0);
+  const wantHtml = (r) => r.items.map((i) => {
+    const now = i.materialId ? scannedQty(i.materialId) : 0, got = i.issued + now;
+    return `<span class="want ${got >= i.count ? 'done' : ''}" title="bisher ${i.issued}, jetzt ${now}">${got} von ${i.count} ${esc(i.name)}</span>`;
+  }).join('');
+  const vorgangBox = (v) => {
+    const r = v.request;
+    return `<div class="req-box"><div class="req-head"><div><b class="mono">${esc(r.number)}</b> · ${esc(r.company || 'ohne Firma')}
+        <div class="cell-s">${r.personName ? `angefragt von ${esc(r.personName)}` : 'ohne Namen angefragt'} · ${esc(r.createdAt.slice(0, 16))}${v.belege.length ? ` · ${v.belege.filter((b) => b.kind === 'out').length} Beleg(e) bisher` : ''}</div></div>
+        <button class="btn sm ghost" id="lsClose" title="Vorgang schließen">${icon('x', 'sm')}</button></div>
+      <div class="req-want" id="lsWant">${wantHtml(r)}</div>${r.note ? `<div class="cell-s">„${esc(r.note)}“</div>` : ''}</div>`;
+  };
+  async function renderLager(gate) {
+    if (!SR.canWrite() || SR.asRequest()) {
+      SR.setHeader('Ausgabe und Rücknahme per QR-Code', '');
+      if (!(await gate())) return false;
+      view().innerHTML = `<div class="panel empty" data-reveal><div class="big">QR</div><h3>Nur am Lager-PC</h3>
+        <p>Ausgabe und Rücknahme per Scan gehen nur am Lager-PC mit Schreibrecht. Anfragen können unter „Anforderungen“ erfasst werden.</p></div>`;
+      return;
+    }
+    const [workers, firms, mats] = await Promise.all([SR.loadWorkers(), call('list_firms', { workspaceId: state.workspaceId }), call('list_materials')]);
+    if (!(await gate())) return false;
+    G.recipients = [...firms.map((f) => ({ id: f.id, name: f.name, firm: true, cardId: f.cardId })), ...workers.filter((w) => !w.leftAt).map((w) => ({ id: w.id, name: w.name, cardId: w.cardId, company: w.company }))];
+    G.mats = mats;
+    const out = ls.mode === 'out', v = ls.vorgang;
+    SR.setHeader(out ? 'Abholcode scannen, Material scannen, unterschreiben lassen' : 'Zurückgebrachte Geräte scannen',
+      `<div class="seg" id="lsMode" role="group" aria-label="Modus"><button data-m="out">Ausgabe</button><button data-m="in">Rücknahme</button></div>`);
+    const opt = (r) => `<option value="${r.id}" ${r.id === ls.recipientId ? 'selected' : ''}>${esc(r.name)}${r.company ? ` (${esc(r.company)})` : ''}</option>`;
+    view().innerHTML = `<div class="scan-grid">
+      ${out ? `<section class="panel scan-who" data-reveal><h3>1 · Vorgang und Empfänger</h3>
+        ${v ? vorgangBox(v) : `<p class="cell-s">Abholcode (QR) oder Vorgangsnummer ins Scan-Feld – oder ohne Vorgang direkt einen Empfänger wählen.</p>`}
+        <div class="field"><label for="lsWho">Empfänger (Firma oder Person)</label><select id="lsWho"><option value="">— wählen oder Karte scannen —</option>
+          <optgroup label="Partnerfirmen">${G.recipients.filter((r) => r.firm).map(opt).join('')}</optgroup>
+          <optgroup label="Mitarbeiter">${G.recipients.filter((r) => !r.firm).map(opt).join('')}</optgroup></select></div>
+      </section>` : ''}
+      <section class="panel scan-main" data-reveal><h3>${out ? '2 · Material scannen' : 'Zurückgebrachte Geräte scannen'}</h3>
+        <div class="scan-field">${icon('qr')}<input id="scanIn" autocomplete="off" spellcheck="false" placeholder="${out ? 'Abholcode, Geräte-ID oder Artikel scannen + Enter' : 'Geräte-ID scannen + Enter'}" aria-label="Scan-Feld"></div>
+        <div id="scanMsg" class="scan-msg" role="status" aria-live="polite"></div>
+        <div class="table-wrap"><table><thead><tr><th>Geräte-ID / Artikel</th><th>Art</th><th>TÜV</th><th>${out ? 'Menge' : 'War bei'}</th>${out ? '' : '<th>Defekt?</th>'}<th><span class="sr-only">Entfernen</span></th></tr></thead>
+          <tbody id="scanBody"></tbody></table></div>
+        <div class="scan-foot">${out ? '' : '<input id="lsNote" maxlength="200" placeholder="Notiz (optional)">'}<button class="btn primary" id="lsBook" disabled></button></div>
+      </section></div>`;
+    wireLager();
+  }
+  function wireLager() {
+    const out = ls.mode === 'out';
+    $$('#lsMode button').forEach((b) => { const on = b.dataset.m === ls.mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    $('#lsMode').onclick = (e) => { const b = e.target.closest('button'); if (b && b.dataset.m !== ls.mode) { resetLager(); ls.mode = b.dataset.m; SR.refresh(); } };
+    const msg = (text, good) => { const m = $('#scanMsg'); m.textContent = text; m.className = `scan-msg ${good ? 'ok' : 'bad'}`; G.beep(good); };
+    const paint = () => {
+      $('#scanBody').innerHTML = ls.lines.length ? ls.lines.map((l, i) => l.device ? `<tr>
+          <td><b class="mono">${esc(l.device.code)}</b>${l.device.serial ? `<div class="cell-s mono">SN ${esc(l.device.serial)}</div>` : ''}</td><td>${esc(l.device.materialName)}</td>
+          <td class="nw">${G.tuevCell(l.device)}</td><td>${out ? '1' : esc(l.device.holderName || '')}</td>
+          ${out ? '' : `<td><input type="checkbox" data-defect="${l.device.id}" ${ls.defect[l.device.id] ? 'checked' : ''} aria-label="${esc(l.device.code)} defekt"></td>`}
+          <td class="actions"><button class="icon-btn" data-drop="${i}" title="Aus der Liste nehmen">${icon('x')}</button></td></tr>`
+        : `<tr><td><b>${esc(l.name)}</b><div class="cell-s">Verbrauchsmaterial</div></td><td></td><td></td><td class="nw">${SR.num(l.quantity)} ${esc(l.unit)}</td>
+          <td class="actions"><button class="icon-btn" data-drop="${i}" title="Aus der Liste nehmen">${icon('x')}</button></td></tr>`).join('')
+        : `<tr><td colspan="6"><div class="empty-sm">Noch nichts gescannt.</div></td></tr>`;
+      const n = ls.lines.length, b = $('#lsBook');
+      b.disabled = !n || (out && !ls.recipientId);
+      b.textContent = out ? (ls.recipientId ? `Zur Unterschrift (${n} Position${n === 1 ? '' : 'en'})` : 'Erst Empfänger wählen') : `${n} Gerät${n === 1 ? '' : 'e'} zurücknehmen`;
+      const want = $('#lsWant');
+      if (want && ls.vorgang) want.innerHTML = wantHtml(ls.vorgang.request);
+    };
+    paint();
+    const who = $('#lsWho');
+    if (who) who.onchange = () => { ls.recipientId = who.value ? Number(who.value) : null; paint(); $('#scanIn').focus(); };
+    const cl = $('#lsClose'); if (cl) cl.onclick = () => { resetLager(); SR.refresh(); };
+    $('#scanBody').onclick = (e) => { const r = e.target.closest('[data-drop]'); if (r) { ls.lines.splice(Number(r.dataset.drop), 1); paint(); $('#scanIn').focus(); } };
+    $('#scanBody').onchange = (e) => { const c = e.target.closest('[data-defect]'); if (c) ls.defect[c.dataset.defect] = c.checked; };
+    const inp = $('#scanIn');
+    inp.addEventListener('keydown', async (e) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      const raw = inp.value.trim(); inp.value = '';
+      if (raw) await handleScan(raw, { msg, paint, out });
+    });
+    $('#lsBook').onclick = () => (out ? G.signHandover() : bookReturn()).catch(SR.fail);
+    inp.focus();
+  }
+  // Scan-Weiche: Abholcode/Vorgangsnummer → Vorgang · Karte → Empfänger · Geräte-ID → Gerät · Artikel → Menge bestätigen
+  async function handleScan(raw, { msg, paint, out }) {
+    const k = key(raw);
+    if (out && (/^AB/.test(k) || /^V\d{8}$/.test(k))) {
+      if (ls.lines.length) return msg('Bitte erst die laufende Ausgabe abschließen oder leeren.', false);
+      try {
+        ls.vorgang = await call('open_vorgang', { workspaceId: state.workspaceId, reference: raw });
+        if (ls.vorgang.request.status !== 'open') { const n = ls.vorgang.request.number; ls.vorgang = null; return msg(`Vorgang ${n} ist bereits abgeschlossen.`, false); }
+        ls.recipientId = ls.vorgang.request.firmId || ls.vorgang.request.workerId || null;
+        G.beep(true); return SR.refresh();
+      } catch (e) { return msg(String(e), false); }
+    }
+    const person = (G.recipients || []).find((r) => r.cardId && (key(r.cardId) === k || key(r.cardId) === swapYZ(k)));
+    if (person) {
+      if (!out) return msg(`Karte ${person.name} – bei der Rücknahme nicht nötig.`, false);
+      ls.recipientId = person.id; const s = $('#lsWho'); if (s) s.value = person.id; paint();
+      return msg(`Empfänger: ${person.name}`, true);
+    }
+    let d = null;
+    try { d = await call('scan_device', { code: raw }); } catch (e) {
+      const m = out && (G.mats || []).find((x) => key(x.name) === k && !x.devices);
+      if (!m) return msg(String(e), false);
+      if (!ls.recipientId) return msg('Erst Abholcode scannen oder Empfänger wählen.', false);
+      return addConsumable(m, { msg, paint });
+    }
+    if (out && !ls.recipientId) return msg('Erst Abholcode scannen oder Empfänger wählen – dann die Geräte.', false);
+    if (ls.lines.some((l) => l.device && l.device.id === d.id)) return msg(`${d.code} ist schon erfasst – zählt nur einmal.`, false);
+    const st = (G.DST[d.status] || {}).label || d.status;
+    if (out) {
+      if (d.status !== 'available') return msg(`${d.code} gesperrt: ${st}${d.holderName ? ` (${d.holderName})` : ''}.`, false);
+      const t = G.tuev(d);
+      if (t.k === 'over') return msg(`${d.code} gesperrt: TÜV ${t.text}.`, false);
+      ls.lines.push({ device: d, materialId: d.materialId }); paint();
+      return msg(`${d.code} · ${d.materialName}${t.k === 'soon' ? ` – TÜV ${t.text}` : ''}`, true);
+    }
+    if (d.status !== 'out') return msg(`${d.code} ist gar nicht ausgegeben (${st}).`, false);
+    ls.lines.push({ device: d, materialId: d.materialId }); paint();
+    return msg(`${d.code} · zurück von ${d.holderName || '?'}`, true);
+  }
+  function addConsumable(m, { msg, paint }) {
+    const it = ls.vorgang && ls.vorgang.request.items.find((i) => i.materialId === m.id);
+    const rest = it ? Math.max(0, it.count - it.issued - scannedQty(m.id)) : 1;
+    SR.modal({
+      title: m.name, subtitle: `Auf Lager: ${SR.num(m.quantity)} ${esc(m.unit)}${it ? ` · gewünscht ${it.count}, bisher ${it.issued}` : ''}`, direct: true, submit: 'Menge übernehmen',
+      body: fld('cq', 'q', `Tatsächliche Menge (${esc(m.unit)})`, String(rest || 1), 'type="number" min="0.001" step="any" required'),
+      onSubmit: async (v) => {
+        const q = Number(String(v.q).replace(',', '.'));
+        if (!(q > 0)) throw 'Bitte eine Menge größer 0 eingeben.';
+        if (q > m.quantity + 1e-9) throw `Nur noch ${SR.num(m.quantity)} ${m.unit} auf Lager.`;
+        const old = ls.lines.find((l) => !l.device && l.materialId === m.id);
+        if (old) old.quantity = q; else ls.lines.push({ materialId: m.id, name: m.name, unit: m.unit, quantity: q });
+        paint(); msg(`${SR.num(q)} ${m.unit} ${m.name}`, true);
+        setTimeout(() => { const i = $('#scanIn'); if (i) i.focus(); }, 300);
+      },
+    });
+  }
+  // Übergabe: Abholer sieht genau die Positionen, trägt optional seinen Namen ein und unterschreibt.
+  // Der Buchungsschlüssel gilt für genau diese Positionen; doppeltes Tippen/Wiederholen bucht nicht doppelt.
+  G.signHandover = async () => {
+    const v = ls.vorgang, who = (G.recipients || []).find((r) => r.id === ls.recipientId);
+    if (!who || !ls.lines.length) return;
+    const lines = ls.lines.map((l) => (l.device ? { deviceId: l.device.id } : { materialId: l.materialId, quantity: l.quantity }));
+    const idemKey = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const rest = v ? v.request.items.filter((i) => i.issued + (i.materialId ? scannedQty(i.materialId) : 0) < i.count) : [];
+    let pad, busy = false;
+    SR.modal({
+      title: 'Übergabe bestätigen', wide: true, direct: true, submit: 'Ausgabe bestätigen',
+      subtitle: `${esc(who.name)}${v ? ` · Vorgang ${esc(v.request.number)}` : ''}`,
+      body: `<div class="table-wrap"><table class="hand-list"><thead><tr><th>Geräte-ID / Artikel</th><th>Bezeichnung</th><th>Seriennr.</th><th>Menge</th></tr></thead><tbody>
+          ${ls.lines.map((l) => (l.device ? `<tr><td><b class="mono">${esc(l.device.code)}</b></td><td>${esc(l.device.materialName)}</td><td class="mono">${esc(l.device.serial || '')}</td><td>1</td></tr>`
+            : `<tr><td><b>${esc(l.name)}</b></td><td>Verbrauchsmaterial</td><td></td><td>${SR.num(l.quantity)} ${esc(l.unit)}</td></tr>`)).join('')}</tbody></table></div>
+        <p class="cell-s">${ls.lines.length} Position(en). Ändert sich etwas, muss neu unterschrieben werden.</p>
+        ${fld('hv-name', 'receiver', 'Name des Abholers (freiwillig)', '', 'maxlength="120" autocomplete="off"')}
+        <div class="field"><label>Unterschrift des Abholers</label><canvas id="hvSig" class="sig-pad" width="900" height="260" aria-label="Unterschriftsfeld"></canvas>
+          <button type="button" class="btn sm ghost" id="hvClear">Unterschrift löschen</button></div>
+        ${rest.length ? `<div class="radio-row"><b>Nicht ausgegeben: ${rest.map((i) => `${i.count - i.issued - (i.materialId ? scannedQty(i.materialId) : 0)}× ${esc(i.name)}`).join(', ')}</b>
+          <label><input type="radio" name="rest" value="open" checked> Rest bleibt offen (spätere Abholung)</label>
+          <label><input type="radio" name="rest" value="close"> Rest entfällt</label></div>` : ''}`,
+      onOpen: (form) => { pad = G.signaturePad($('#hvSig', form)); $('#hvClear', form).onclick = () => pad.clear(); },
+      onSubmit: async (f) => {
+        if (busy) return true;
+        if (pad.isEmpty()) throw 'Bitte unterschreiben lassen.';
+        busy = true;
+        try {
+          const b = await call('commit_handover', { workspaceId: state.workspaceId, requestId: v ? v.request.id : null, recipientId: who.id,
+            receiverName: f.receiver, lines, signature: pad.png(), idemKey, closeRest: f.rest === 'close' });
+          toast(`Beleg ${b.number}: ${b.lines.length} Position(en) an ${who.name}`);
+          resetLager(); G.beep(true); SR.refresh(); G.updateBadges(true);
+        } finally { busy = false; }
+      },
+    });
+  };
+  async function bookReturn() {
+    const ids = ls.lines.filter((l) => l.device).map((l) => l.device.id), note = ($('#lsNote') || {}).value || '';
+    const bad = ids.filter((id) => ls.defect[id]), good = ids.filter((id) => !ls.defect[id]);
+    let n = 0;
+    if (good.length) n += await call('return_devices', { workspaceId: state.workspaceId, deviceIds: good, defect: false, note });
+    if (bad.length) n += await call('return_devices', { workspaceId: state.workspaceId, deviceIds: bad, defect: true, note });
+    toast(`${n} Gerät${n === 1 ? '' : 'e'} zurückgenommen${bad.length ? `, davon ${bad.length} in Reparatur` : ''}`);
+    resetLager(); G.beep(true); SR.refresh();
+  }
+  // Handscanner tippt wie eine Tastatur: Zeichen landen im Scan-Feld, auch wenn es gerade
+  // keinen Fokus hat, und lösen keine Tastenkürzel (z. B. „N“) aus.
+  document.addEventListener('keydown', (e) => {
+    const inp = state.view === 'lager' && $('#scanIn');
+    if (!inp || $('#modal-root').children.length) return;
+    const t = document.activeElement;
+    if (t && (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+    inp.focus();
+    e.stopPropagation();
+  }, true);
+  SR.VIEWS.lager = { title: 'Lager-Scan', render: renderLager };
+
+  // ───────────── Anforderungen (Vorgänge) ─────────────
+  const as = (state.anf = state.anf || { f: 'open' });
+  const RST = { open: ['Offen', 'fill'], done: ['Abgeschlossen', ''], rejected: ['Abgelehnt', 'line'] };
+  async function renderAnf(gate) {
+    const list = await call('list_material_requests');
+    if (!(await gate())) return false;
+    const write = SR.canWrite() && !SR.asRequest();
+    const open = list.filter((r) => r.status === 'open');
+    SR.setHeader(`${open.length} offen · ${list.length - open.length} abgeschlossen`,
+      `${write ? `<button class="btn" id="anfFirms"><i data-icon="grid"></i>Partnerfirmen</button>` : ''}
+       ${SR.isAdmin() && !SR.asRequest() ? `<button class="btn" id="anfWeb"><i data-icon="send"></i>Web-Formular</button>` : ''}
+       <button class="btn primary" id="anfNew"><i data-icon="plus"></i>Anfrage erfassen</button>`);
+    const rows = list.filter((r) => as.f === 'all' || (as.f === 'open' ? r.status === 'open' : r.status !== 'open'));
+    view().innerHTML = `<div class="toolbar" data-reveal><div class="seg" id="anfSeg" role="group" aria-label="Filtern">
+        ${[['open', 'Offen', open.length], ['closed', 'Abgeschlossen', list.length - open.length], ['all', 'Alle', list.length]]
+          .map(([k, l, n]) => `<button data-f="${k}" class="${k === as.f ? 'on' : ''}" aria-pressed="${k === as.f}">${l}<span class="count">${n}</span></button>`).join('')}</div></div>
+      ${rows.length ? `<div class="req-list" data-reveal>${rows.map((r) => `<article class="panel req-card">
+        <div class="req-head"><div><b class="mono">${esc(r.number)}</b> · <b>${esc(r.company || 'ohne Firma')}</b>
+          <div class="cell-s">${r.personName ? esc(r.personName) : 'ohne Namen'} · ${esc(r.createdAt.slice(0, 16))} · ${{ web: 'Web-Formular', portal: 'Firmen-Link', app: 'Lager-PC' }[r.source] || esc(r.source)}</div></div>
+          <span class="badge ${RST[r.status][1]}">${RST[r.status][0]}</span></div>
+        <div class="req-items">${r.items.map((i) => `<span class="want ${i.issued >= i.count ? 'done' : ''}">${SR.num(i.issued)} von ${i.count} ${esc(i.name)}</span>`).join('')}</div>
+        ${r.note ? `<p class="cell-s">„${esc(r.note)}“</p>` : ''}
+        ${r.status !== 'open' ? `<p class="cell-s">${r.status === 'done' ? 'Abgeschlossen' : 'Abgelehnt'} am ${G.de(r.doneAt)}${r.reason ? ` – ${esc(r.reason)}` : ''}</p>` : ''}
+        ${write ? `<div class="req-foot">
+          ${r.handovers ? `<button class="btn sm ghost" data-anf="belege" data-id="${r.id}">${r.handovers} Beleg${r.handovers === 1 ? '' : 'e'}</button>` : ''}
+          ${r.hasSignature ? `<button class="btn sm ghost" data-anf="sig" data-id="${r.id}">Unterschrift (Anfrage)</button>` : ''}
+          ${r.status === 'open' ? `<button class="btn sm" data-anf="close" data-id="${r.id}">${r.handovers ? 'Rest entfällt' : 'Ablehnen'}</button>
+          <button class="btn sm primary" data-anf="issue" data-id="${r.id}">${icon('qr', 'sm')}Ausgeben</button>` : ''}</div>` : ''}
+      </article>`).join('')}</div>`
+      : `<div class="panel empty" data-reveal><div class="big">00</div><h3>${as.f === 'open' ? 'Keine offenen Vorgänge' : 'Nichts gefunden'}</h3>
+          <p>Partnerfirmen fragen über ihren Link an und bekommen eine Vorgangsnummer mit Abhol-QR-Code. Das Lager scannt den Code, dann die Geräte, und lässt die Übergabe unterschreiben.</p></div>`}`;
+    $('#anfSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { as.f = b.dataset.f; SR.refresh(); } };
+    $('#anfNew').onclick = () => G.requestForm().catch(SR.fail);
+    const fb = $('#anfFirms'); if (fb) fb.onclick = () => G.firmsPanel().catch(SR.fail);
+    const wb = $('#anfWeb'); if (wb) wb.onclick = () => G.webPanel().catch(SR.fail);
+    const rl = $('.req-list');
+    if (rl) rl.onclick = async (e) => {
+      const b = e.target.closest('[data-anf]'); if (!b) return;
+      const r = list.find((x) => x.id === Number(b.dataset.id));
+      try {
+        if (b.dataset.anf === 'issue') await G.startIssue(r);
+        if (b.dataset.anf === 'belege') await G.belegePanel(r);
+        if (b.dataset.anf === 'close') G.closeForm(r);
+        if (b.dataset.anf === 'sig') {
+          const src = await call('request_signature', { id: r.id });
+          SR.modal({ title: `Unterschrift zur Anfrage ${r.number}`, direct: true, hideFooter: true, body: `<img class="sig-big" src="${esc(src)}" alt="Unterschrift">` });
+        }
+      } catch (err) { SR.fail(err); }
+    };
+  }
+  G.closeForm = (r) => SR.modal({
+    title: r.handovers ? 'Rest entfällt' : 'Anfrage ablehnen', subtitle: esc(`${r.number} · ${r.company}`), direct: true, submit: r.handovers ? 'Vorgang abschließen' : 'Ablehnen', danger: true,
+    body: fld('rj-r', 'reason', 'Grund (optional)', '', 'maxlength="200" placeholder="z. B. nicht mehr benötigt"'),
+    onSubmit: async (v) => { await call('close_vorgang', { id: r.id, reason: v.reason || null }); toast(`Vorgang ${r.number} abgeschlossen`); SR.refresh(); G.updateBadges(true); },
+  });
+  SR.VIEWS.anforderungen = { title: 'Anforderungen', render: renderAnf };
+
+  // Belege eines Vorgangs (Ausgaben und Rücknahmen) mit Unterschrift
+  G.belegePanel = async (r) => {
+    const v = await call('open_vorgang', { workspaceId: state.workspaceId, reference: r.number });
+    SR.modal({
+      title: `Belege zu ${r.number}`, subtitle: esc(r.company), wide: true, direct: true, hideFooter: true,
+      body: v.belege.map((b) => `<div class="beleg"><div class="req-head"><div><b class="mono">${esc(b.number)}</b> · ${b.kind === 'out' ? 'Ausgabe' : 'Rücknahme'}
+          <div class="cell-s">${esc(b.createdAt.slice(0, 16))} · ${esc(b.recipient || '')}${b.receiverName ? ` · abgeholt von ${esc(b.receiverName)}` : ''}${b.clerk ? ` · Lager: ${esc(b.clerk)}` : ''}</div></div>
+          ${b.hasSignature ? `<button type="button" class="btn sm ghost" data-bsig="${b.id}">Unterschrift</button>` : ''}</div>
+        <ul class="beleg-lines">${b.lines.map((l) => `<li>${l.deviceCode ? `<b class="mono">${esc(l.deviceCode)}</b> ` : ''}${esc(l.label)}${l.condition ? ` · ${esc(l.condition)}` : ''}</li>`).join('')}</ul>
+        <div data-bsigbox="${b.id}"></div></div>`).join('') || '<p class="muted">Noch keine Belege.</p>',
+      onOpen: (form) => form.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-bsig]'); if (!btn) return;
+        try { const src = await call('beleg_signature', { id: Number(btn.dataset.bsig) }); $(`[data-bsigbox="${btn.dataset.bsig}"]`, form).innerHTML = `<img class="sig-big" src="${esc(src)}" alt="Unterschrift">`; btn.remove(); }
+        catch (err) { SR.fail(err); }
+      }),
+    });
+  };
+
+  // Partnerfirmen: Name, Karten-ID, eigener Link-Code (jede Firma sieht nur ihre Vorgänge)
+  G.firmsPanel = async () => {
+    const firms = await call('list_firms', { workspaceId: state.workspaceId });
+    SR.modal({
+      title: 'Partnerfirmen', wide: true, direct: true, submit: 'Firma hinzufügen',
+      subtitle: 'Jede Firma fragt mit ihrem eigenen Code an und sieht nur ihre eigenen Vorgänge.',
+      body: `<div class="table-wrap"><table><thead><tr><th>Firma</th><th>Link-Code</th><th>Offen</th><th>Geräte draußen</th><th></th></tr></thead><tbody>
+        ${firms.map((f) => `<tr><td><b>${esc(f.name)}</b>${f.cardId ? `<div class="cell-s mono">${esc(f.cardId)}</div>` : ''}</td><td class="mono">${esc(f.portalCode)}</td>
+          <td>${f.openRequests}</td><td>${f.devicesOut}</td><td class="actions"><button type="button" class="btn sm ghost" data-fcode="${f.id}">Neuer Code</button></td></tr>`).join('')
+          || '<tr><td colspan="5"><div class="empty-sm">Noch keine Partnerfirma.</div></td></tr>'}</tbody></table></div>
+        <div class="grid2">${fld('fm-n', 'name', 'Neue Partnerfirma', '', 'maxlength="120" placeholder="z. B. Firma A GmbH"')}${fld('fm-c', 'cardId', 'Karten-ID (optional)', '', 'maxlength="40" placeholder="z. B. FA-0001"')}</div>`,
+      onOpen: (form) => form.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-fcode]'); if (!b) return;
+        if (!(await SR.confirmDialog('Neuen Code erzeugen?', 'Der bisherige Code dieser Firma wird sofort ungültig.', 'Neuer Code'))) return;
+        try { const c = await call('firm_new_code', { id: Number(b.dataset.fcode) }); b.closest('tr').children[1].textContent = c; } catch (err) { SR.fail(err); }
+      }),
+      onSubmit: async (v) => {
+        if (!v.name.trim()) throw 'Bitte den Namen der Firma eingeben.';
+        await call('save_firm', { workspaceId: state.workspaceId, id: null, name: v.name, cardId: v.cardId });
+        toast(`Partnerfirma ${v.name.trim()} angelegt`);
+        setTimeout(() => G.firmsPanel().catch(SR.fail), 350);
+      },
+    });
+  };
+
+  // Unterschriftsfeld: Maus, Stift oder Finger. Gibt { isEmpty, png, clear } zurück.
+  G.signaturePad = (canvas) => {
+    const ctx = canvas.getContext('2d');
+    let drawn = false, last = null;
+    const clear = () => { ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height); drawn = false; };
+    clear();
+    ctx.lineWidth = 3.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#111';
+    const pt = (e) => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * (canvas.width / r.width), (e.clientY - r.top) * (canvas.height / r.height)]; };
+    canvas.addEventListener('pointerdown', (e) => { canvas.setPointerCapture(e.pointerId); last = pt(e); e.preventDefault(); });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!last) return;
+      const p = pt(e);
+      ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke();
+      last = p; drawn = true;
+    });
+    const up = () => { last = null; };
+    canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
+    return { isEmpty: () => !drawn, png: () => canvas.toDataURL('image/png'), clear };
+  };
+
+  // Anfrage über den Code einer Partnerfirma (Lager-Tablet/Kiosk). Name + Unterschrift freiwillig.
+  G.requestForm = async () => {
+    const firms = SR.canWrite() ? await call('list_firms', { workspaceId: state.workspaceId }) : [];
+    let info = null, pad;
+    const row = () => `<div class="rq-row"><select aria-label="Material"><option value="">— Material wählen —</option>
+      ${info.materials.map(([id, name, unit]) => `<option value="${id}">${esc(name)} (${esc(unit)})</option>`).join('')}</select>
+      <input type="number" min="1" max="999" value="1" aria-label="Wunschmenge"><button type="button" class="icon-btn" data-rqdel title="Entfernen">${icon('x')}</button></div>`;
+    SR.modal({
+      title: 'Material anfragen', subtitle: 'Die Anfrage reserviert nichts – das Lager gibt danach per Scan aus.', direct: true, wide: true, submit: 'Anfrage absenden',
+      body: `${firms.length ? `<div class="field"><label for="rq-f">Firma</label><select id="rq-f"><option value="">— Firma wählen —</option>
+          ${firms.map((f) => `<option value="${esc(f.portalCode)}">${esc(f.name)}</option>`).join('')}</select></div>`
+        : fld('rq-code', 'code', 'Code Ihrer Firma (vom Aushang)', '', 'autocomplete="off" placeholder="P-…"')}
+        <div id="rqBody" class="muted">Bitte zuerst die Firma wählen.</div>`,
+      onOpen: (form) => {
+        const load = async (code) => {
+          const body = $('#rqBody', form);
+          if (!code) { info = null; body.innerHTML = 'Bitte zuerst die Firma wählen.'; return; }
+          try { info = await call('portal_info', { code }); } catch (e) { info = null; body.textContent = String(e); return; }
+          info.code = code;
+          body.classList.remove('muted');
+          body.innerHTML = `<p>Anfrage für <b>${esc(info.firm)}</b></p>
+            <div class="field"><label>Was wird gebraucht? (Wunschmenge)</label><div id="rqRows">${row()}</div>
+              <button type="button" class="btn sm ghost" id="rqAdd">${icon('plus', 'sm')}Weitere Position</button></div>
+            ${fld('rq-name', 'personName', 'Name (freiwillig)', '', 'maxlength="120" autocomplete="off"')}
+            ${fld('rq-note', 'note', 'Bemerkung (freiwillig)', '', 'maxlength="300" placeholder="z. B. Baustelle, ab wann"')}
+            <div class="field"><label>Unterschrift zur Anfrage (freiwillig)</label><canvas id="rqSig" class="sig-pad" width="900" height="260" aria-label="Unterschriftsfeld"></canvas>
+              <button type="button" class="btn sm ghost" id="rqClear">Unterschrift löschen</button></div>`;
+          pad = G.signaturePad($('#rqSig', form));
+          $('#rqClear', form).onclick = () => pad.clear();
+          $('#rqAdd', form).onclick = () => $('#rqRows', form).insertAdjacentHTML('beforeend', row());
+          $('#rqRows', form).onclick = (e) => { const d = e.target.closest('[data-rqdel]'); if (d && $$('.rq-row', form).length > 1) d.parentElement.remove(); };
+        };
+        const sel = $('#rq-f', form); if (sel) sel.onchange = () => load(sel.value);
+        const inp = $('#rq-code', form); if (inp) inp.onchange = () => load(inp.value.trim());
+      },
+      onSubmit: async (v, form) => {
+        if (!info) throw 'Bitte zuerst die Firma wählen.';
+        const items = $$('.rq-row', form).map((r) => ({ materialId: Number($('select', r).value), name: '', count: Math.max(1, Math.floor(Number($('input', r).value) || 0)) })).filter((i) => i.materialId);
+        if (!items.length) throw 'Bitte mindestens ein Material auswählen.';
+        const res = await call('portal_submit', { code: info.code, items, personName: v.personName, note: v.note, signature: pad.isEmpty() ? null : pad.png() });
+        if (state.view === 'anforderungen') SR.refresh();
+        G.updateBadges(true);
+        setTimeout(() => G.pickupCard(info.firm, res), 300);
+      },
+    });
+  };
+  // Vorgangsnummer + Abhol-QR-Code anzeigen (zum Abfotografieren oder Drucken)
+  G.pickupCard = async (firm, res) => {
+    const [svg] = await call('qr_svgs', { texts: [res.pickupCode] });
+    SR.modal({
+      title: 'Anfrage angekommen', direct: true, submit: 'Fertig',
+      body: `<div class="pickup"><div class="pickup-qr">${svg}</div><div><p>Firma <b>${esc(firm)}</b></p>
+        <p>Vorgangsnummer<br><b class="mono big-num">${esc(res.number)}</b></p><p>Abholcode<br><b class="mono">${esc(res.pickupCode)}</b></p>
+        <p class="cell-s">Diesen QR-Code bei der Abholung im Lager zeigen (Foto genügt).</p></div></div>`,
+    });
+  };
+
+  // ───────────── Web-Formular (eigene Website, z. B. IONOS) ─────────────
+  G.webPanel = async () => {
+    const cfg = await call('web_config');
+    const wsOpts = state.workspaces.map((w) => `<option value="${w.id}" ${w.id === (cfg.workspaceId || state.workspaceId) ? 'selected' : ''}>${esc(w.name)}</option>`).join('');
+    SR.modal({
+      title: 'Web-Formular', direct: true, wide: true, submit: 'Speichern',
+      subtitle: 'Arbeiter fordern Material am Handy an – über Ihre eigene Website (Webspace mit PHP 8.1+).',
+      body: `<ol class="steps">
+          <li><b>Ordner erzeugen.</b> Die App legt das Formular in „Dokumente\\Stockroom Web-Formular“ an.
+            <div class="inline">${fld('wb-title', 'title', 'Überschrift im Formular', 'Materialanforderung', 'maxlength="80"')}
+            <button type="button" class="btn sm" id="webExport">Ordner erzeugen</button></div><div id="webOut" class="cell-s"></div></li>
+          <li><b>Hochladen.</b> Den ganzen Ordner per FTP/SFTP auf den Webspace laden, z. B. nach <span class="mono">/anforderung/</span>.</li>
+          <li><b>Adresse eintragen und speichern.</b> Danach holt die App neue Anforderungen alle 3 Minuten ab, solange sie läuft.</li></ol>
+        <div class="grid2">${fld('wb-url', 'url', 'Adresse des Formulars', cfg.url, 'placeholder="https://ihre-firma.de/anforderung"')}
+          <div class="field"><label for="wb-ws">Anforderungen landen in</label><select id="wb-ws" name="ws">${wsOpts}</select></div></div>
+        <p id="webCode">${cfg.accessCode ? `Zugangscode für das Formular: <b class="mono">${esc(cfg.accessCode)}</b> – im Lager aushängen, nicht öffentlich posten.` : 'Der Zugangscode entsteht beim ersten „Ordner erzeugen“.'}</p>
+        <p class="cell-s">Zuletzt abgerufen: <span id="webLast">${esc(cfg.lastSync || 'noch nie')}</span>
+          <button type="button" class="btn sm" id="webSync">Jetzt abrufen</button></p>
+        <p class="cell-s">Namen und Unterschriften liegen nur bis zum Abruf auf dem Webspace und werden danach dort gelöscht.</p>`,
+      onOpen: (form) => {
+        $('#webExport', form).onclick = async () => {
+          try {
+            const dir = await call('web_export', { title: $('#wb-title', form).value });
+            const c = await call('web_config');
+            $('#webOut', form).innerHTML = `Erzeugt in <span class="mono">${esc(dir)}</span>. Nach jedem neuen Erzeugen bitte erneut hochladen.`;
+            $('#webCode', form).innerHTML = `Zugangscode für das Formular: <b class="mono">${esc(c.accessCode)}</b> – im Lager aushängen, nicht öffentlich posten.`;
+          } catch (e) { SR.fail(e); }
+        };
+        $('#webSync', form).onclick = async () => {
+          try {
+            if ($('#wb-url', form).value.trim()) await call('web_set', { url: $('#wb-url', form).value, workspaceId: Number($('#wb-ws', form).value) });
+            const r = await call('web_sync');
+            const c = await call('web_config');
+            $('#webLast', form).textContent = c.lastSync;
+            toast(r.fetched ? `${r.fetched} neue Anforderung${r.fetched === 1 ? '' : 'en'} abgeholt` : 'Verbunden – keine neuen Anforderungen');
+            if (r.failed.length) toast(`Nicht übernommen: ${r.failed.join('; ')}`, { err: true });
+            G.autoSync(); G.updateBadges(true);
+          } catch (e) { SR.fail(e); }
+        };
+      },
+      onSubmit: async (v) => {
+        await call('web_set', { url: v.url, workspaceId: Number(v.ws) });
+        toast('Web-Formular gespeichert');
+        G.autoSync();
+      },
+    });
+  };
+  let syncTimer = null;
+  G.autoSync = () => {
+    if (syncTimer) return;
+    syncTimer = setInterval(async () => {
+      if (!state.user || window.api.isRemote() || !SR.canWrite()) return;
+      try {
+        const r = await window.api.call('web_sync');
+        if (r.fetched) {
+          toast(`${r.fetched} neue Anforderung${r.fetched === 1 ? '' : 'en'} aus dem Web-Formular`);
+          G.updateBadges(true);
+          if (state.view === 'anforderungen') SR.refresh();
+        }
+      } catch (e) {
+        if (/nicht eingerichtet/.test(String(e))) { clearInterval(syncTimer); syncTimer = null; }
+      }
+    }, 180000);
+  };
+
+  // ───────────── Zähler in der Navigation ─────────────
+  let badgeAt = 0;
+  G.updateBadges = async (force) => {
+    if (!state.user || !state.workspaceId || (!force && Date.now() - badgeAt < 4000)) return;
+    badgeAt = Date.now();
+    try {
+      const ws = state.workspaceId;
+      const [reqs, devs] = await Promise.all([window.api.call('list_material_requests', { workspaceId: ws, openOnly: true }), window.api.call('list_devices', { workspaceId: ws })]);
+      const set = (id, n, title) => { const b = $(id); if (b) { b.hidden = !n; b.textContent = n; b.title = title; } };
+      set('#anfBadge', reqs.length, `${reqs.length} offene Anforderungen`);
+      const over = devs.filter((d) => d.status !== 'retired' && G.tuev(d).k === 'over').length;
+      set('#tuevBadge', over, `${over} Geräte mit abgelaufenem TÜV`);
+    } catch (_) { /* nicht kritisch */ }
+  };
+  Object.values(SR.VIEWS).forEach((v) => {
+    const r = v.render;
+    v.render = async (gate) => { const out = await r(gate); G.updateBadges(); return out; };
+  });
+  G.autoSync();
+};

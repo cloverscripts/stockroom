@@ -268,5 +268,101 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+
+    if version < 12 {
+        // Einzelgeräte mit Geräte-ID (= QR-Inhalt), TÜV-Termin und Status;
+        // Materialanforderungen mit Unterschrift; Arbeitgeber + Karten-ID beim Mitarbeiter.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE devices (
+                 id           INTEGER PRIMARY KEY,
+                 workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                 material_id  INTEGER NOT NULL REFERENCES materials(id) ON DELETE CASCADE,
+                 code         TEXT NOT NULL,
+                 code_key     TEXT NOT NULL,
+                 serial       TEXT NOT NULL DEFAULT '',
+                 model        TEXT NOT NULL DEFAULT '',
+                 maker        TEXT NOT NULL DEFAULT '',
+                 location     TEXT NOT NULL DEFAULT '',
+                 condition    TEXT NOT NULL DEFAULT 'Gut',
+                 status       TEXT NOT NULL DEFAULT 'available',
+                 tuev_due     TEXT,
+                 notes        TEXT NOT NULL DEFAULT '',
+                 created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                 UNIQUE (workspace_id, code_key)
+             );
+             CREATE INDEX idx_devices_material ON devices(material_id);
+             CREATE TABLE material_requests (
+                 id           INTEGER PRIMARY KEY,
+                 workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                 worker_id    INTEGER REFERENCES workers(id) ON DELETE SET NULL,
+                 person_name  TEXT NOT NULL,
+                 company      TEXT NOT NULL DEFAULT '',
+                 items        TEXT NOT NULL,
+                 note         TEXT NOT NULL DEFAULT '',
+                 signature    TEXT NOT NULL,
+                 source       TEXT NOT NULL DEFAULT 'app',
+                 web_id       TEXT UNIQUE,
+                 status       TEXT NOT NULL DEFAULT 'open',
+                 reason       TEXT NOT NULL DEFAULT '',
+                 created_at   TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                 done_at      TEXT
+             );
+             CREATE INDEX idx_mreq_status ON material_requests(workspace_id, status, id);
+             ALTER TABLE assignments ADD COLUMN device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL;
+             ALTER TABLE assignments ADD COLUMN request_id INTEGER REFERENCES material_requests(id) ON DELETE SET NULL;
+             CREATE INDEX idx_assign_device ON assignments(device_id);
+             ALTER TABLE workers ADD COLUMN company TEXT NOT NULL DEFAULT '';
+             ALTER TABLE workers ADD COLUMN card_id TEXT NOT NULL DEFAULT '';
+             PRAGMA user_version = 12;
+             COMMIT;",
+        )?;
+    }
+
+    if version < 13 {
+        // Ablauf Anfrage → Ausgabe → Rückgabe: Partnerfirmen als Empfänger (wie Blatt „Personen & Firmen“),
+        // Vorgangsnummer + Abholcode je Anfrage, Übergabebelege („Buchungen“) mit Positionen.
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE workers ADD COLUMN kind TEXT NOT NULL DEFAULT 'person';
+             ALTER TABLE workers ADD COLUMN portal_code TEXT NOT NULL DEFAULT '';
+             ALTER TABLE material_requests ADD COLUMN number TEXT;
+             ALTER TABLE material_requests ADD COLUMN pickup_code TEXT;
+             ALTER TABLE material_requests ADD COLUMN firm_id INTEGER REFERENCES workers(id) ON DELETE SET NULL;
+             UPDATE material_requests SET number = 'V-' || substr('00000' || id, -5), pickup_code = 'AB-OLD' || id;
+             CREATE UNIQUE INDEX idx_mreq_number ON material_requests(number);
+             CREATE UNIQUE INDEX idx_mreq_pickup ON material_requests(pickup_code);
+             CREATE TABLE handovers (
+                 id            INTEGER PRIMARY KEY,
+                 workspace_id  INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                 request_id    INTEGER REFERENCES material_requests(id) ON DELETE SET NULL,
+                 kind          TEXT NOT NULL,
+                 number        TEXT NOT NULL UNIQUE,
+                 worker_id     INTEGER REFERENCES workers(id) ON DELETE SET NULL,
+                 receiver_name TEXT NOT NULL DEFAULT '',
+                 signature     TEXT NOT NULL DEFAULT '',
+                 lines_hash    TEXT NOT NULL DEFAULT '',
+                 idem_key      TEXT UNIQUE,
+                 clerk         TEXT NOT NULL DEFAULT '',
+                 note          TEXT NOT NULL DEFAULT '',
+                 created_at    TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+             );
+             CREATE INDEX idx_handover_req ON handovers(request_id);
+             CREATE TABLE handover_items (
+                 id            INTEGER PRIMARY KEY,
+                 handover_id   INTEGER NOT NULL REFERENCES handovers(id) ON DELETE CASCADE,
+                 material_id   INTEGER REFERENCES materials(id) ON DELETE SET NULL,
+                 device_id     INTEGER REFERENCES devices(id) ON DELETE SET NULL,
+                 label         TEXT NOT NULL,
+                 quantity      REAL NOT NULL,
+                 condition     TEXT NOT NULL DEFAULT '',
+                 assignment_id INTEGER REFERENCES assignments(id) ON DELETE SET NULL
+             );
+             CREATE INDEX idx_hitem_handover ON handover_items(handover_id);
+             CREATE INDEX idx_hitem_device ON handover_items(device_id);
+             PRAGMA user_version = 13;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }

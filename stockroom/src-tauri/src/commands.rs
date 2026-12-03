@@ -16,18 +16,18 @@ fn need_writer(state: &State<'_, AppState>) -> Result<()> {
     Ok(())
 }
 
-fn worker_ws(conn: &Connection, id: i64) -> Result<i64> {
+pub(crate) fn worker_ws(conn: &Connection, id: i64) -> Result<i64> {
     conn.query_row("SELECT workspace_id FROM workers WHERE id = ?1", [id], |r| r.get(0))
         .optional()?
         .ok_or_else(|| AppError::Invalid("Diesen Mitarbeiter gibt es nicht mehr.".into()))
 }
 
 /// Tolerance for floating-point quantity comparisons.
-const EPS: f64 = 1e-9;
+pub(crate) const EPS: f64 = 1e-9;
 
 // ───────────────────────── helpers ─────────────────────────
 
-fn lock<'a>(state: &'a State<'_, AppState>) -> Result<MutexGuard<'a, Connection>> {
+pub(crate) fn lock<'a>(state: &'a State<'_, AppState>) -> Result<MutexGuard<'a, Connection>> {
     state
         .conn
         .lock()
@@ -35,19 +35,19 @@ fn lock<'a>(state: &'a State<'_, AppState>) -> Result<MutexGuard<'a, Connection>
 }
 
 /// German number formatting: 1234.5 -> "1234,5"
-fn fmt_qty(v: f64) -> String {
+pub(crate) fn fmt_qty(v: f64) -> String {
     let s = format!("{:.3}", v);
     s.trim_end_matches('0').trim_end_matches('.').replace('.', ",")
 }
 
-fn check_amount(v: f64, what: &str) -> Result<()> {
+pub(crate) fn check_amount(v: f64, what: &str) -> Result<()> {
     if !v.is_finite() || v <= 0.0 {
         return invalid(format!("{what} muss größer als null sein."));
     }
     Ok(())
 }
 
-fn check_workspace(conn: &Connection, id: i64) -> Result<()> {
+pub(crate) fn check_workspace(conn: &Connection, id: i64) -> Result<()> {
     let exists: Option<i64> =
         conn.query_row("SELECT id FROM workspaces WHERE id = ?1", [id], |r| r.get(0)).optional()?;
     if exists.is_none() {
@@ -57,18 +57,18 @@ fn check_workspace(conn: &Connection, id: i64) -> Result<()> {
 }
 
 /// One entry in the activity log.
-struct Log<'a> {
-    workspace_id: i64,
-    material_id: Option<i64>,
-    material_name: &'a str,
-    unit: &'a str,
-    worker_name: Option<&'a str>,
-    kind: &'a str,
-    quantity: f64,
-    note: &'a str,
+pub(crate) struct Log<'a> {
+    pub(crate) workspace_id: i64,
+    pub(crate) material_id: Option<i64>,
+    pub(crate) material_name: &'a str,
+    pub(crate) unit: &'a str,
+    pub(crate) worker_name: Option<&'a str>,
+    pub(crate) kind: &'a str,
+    pub(crate) quantity: f64,
+    pub(crate) note: &'a str,
 }
 
-fn log(conn: &Connection, e: Log) -> Result<()> {
+pub(crate) fn log(conn: &Connection, e: Log) -> Result<()> {
     conn.execute(
         "INSERT INTO movements (workspace_id, material_id, material_name, worker_name, kind, quantity, unit, note)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -82,7 +82,7 @@ fn gone_material() -> AppError {
 }
 
 /// (workspace_id, name, unit, quantity) of a material.
-fn material_basics(conn: &Connection, id: i64) -> Result<(i64, String, String, f64)> {
+pub(crate) fn material_basics(conn: &Connection, id: i64) -> Result<(i64, String, String, f64)> {
     conn.query_row(
         "SELECT workspace_id, name, unit, quantity FROM materials WHERE id = ?1",
         [id],
@@ -94,7 +94,7 @@ fn material_basics(conn: &Connection, id: i64) -> Result<(i64, String, String, f
 
 /// Gleicher Wert (Name oder Seriennummer) schon in der Firma? Vergleich ohne Groß/klein,
 /// auch bei Umlauten (SQLite-NOCASE kennt nur A–Z).
-fn material_clash(conn: &Connection, ws: i64, col: &str, value: &str, except: Option<i64>) -> Result<bool> {
+pub(crate) fn material_clash(conn: &Connection, ws: i64, col: &str, value: &str, except: Option<i64>) -> Result<bool> {
     let col = if col == "serial" { "serial" } else { "name" };
     let want = value.to_lowercase();
     let mut stmt = conn.prepare(&format!("SELECT {col} FROM materials WHERE workspace_id = ?1 AND id IS NOT ?2"))?;
@@ -135,6 +135,10 @@ pub struct Material {
     /// Average net outflow per day over the last 30 days (given out minus returned).
     daily_use: f64,
     created_at: String,
+    /// Anzahl Einzelgeräte (> 0 = Bestand wird über Geräte geführt)
+    devices: i64,
+    /// Geräte mit TÜV abgelaufen oder in den nächsten 30 Tagen fällig
+    tuev_soon: i64,
 }
 
 const MATERIAL_SELECT: &str = "
@@ -147,7 +151,10 @@ const MATERIAL_SELECT: &str = "
                        FROM movements mv
                       WHERE mv.material_id = m.id
                         AND mv.at >= datetime('now','localtime','-30 days')), 0) / 30.0,
-           m.serial
+           m.serial,
+           (SELECT COUNT(*) FROM devices d WHERE d.material_id = m.id),
+           (SELECT COUNT(*) FROM devices d WHERE d.material_id = m.id AND d.status <> 'retired'
+               AND d.tuev_due IS NOT NULL AND d.tuev_due <= date('now','localtime','+30 days'))
       FROM materials m";
 
 fn material_from_row(r: &Row) -> rusqlite::Result<Material> {
@@ -163,7 +170,17 @@ fn material_from_row(r: &Row) -> rusqlite::Result<Material> {
         category: r.get(8)?,
         daily_use: r.get::<_, f64>(9)?.max(0.0),
         serial: r.get(10)?,
+        devices: r.get(11)?,
+        tuev_soon: r.get(12)?,
     })
+}
+
+/// Geräteverwaltete Materialien ändern ihren Bestand nur über Geräte.
+fn no_manual_stock(conn: &Connection, id: i64, name: &str) -> Result<()> {
+    if crate::devices::is_tracked(conn, id)? {
+        return invalid(format!("„{name}“ wird über Einzelgeräte geführt. Bitte unter „Geräte“ anlegen bzw. per Scan ausgeben."));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -208,6 +225,10 @@ pub struct Worker {
     /// Austrittsdatum (gekündigt / ausgeschieden), sonst None
     left_at: Option<String>,
     leave_reason: String,
+    /// Arbeitgeber (z. B. Subunternehmen), frei eingetragen
+    company: String,
+    /// Personenkarte (z. B. KA-0001), QR-Inhalt der Karte
+    card_id: String,
     holdings: Vec<Holding>,
 }
 
@@ -222,6 +243,8 @@ pub struct WorkerInput {
     email: Option<String>,
     supervisor_id: Option<i64>,
     notes: Option<String>,
+    company: Option<String>,
+    card_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -244,6 +267,18 @@ pub struct Assignment {
     received_at: Option<String>,
     #[serde(skip)]
     workspace_id: i64,
+    /// Einzelgerät dieser Ausgabe (Menge 1)
+    device_id: Option<i64>,
+    device_code: Option<String>,
+}
+
+/// Gerät einer abgeschlossenen Ausgabe zurück auf „verfügbar“ bzw. „ausgesondert“ setzen.
+fn release_device(conn: &Connection, a: &Assignment, status: &str) -> Result<()> {
+    if let Some(d) = a.device_id {
+        conn.execute("UPDATE devices SET status = ?1 WHERE id = ?2 AND status = 'out'", params![status, d])?;
+        crate::devices::sync_qty(conn, a.material_id)?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -499,7 +534,7 @@ pub fn get_dashboard(state: State<'_, AppState>, workspace_id: i64) -> Result<Da
 
     Ok(Dashboard {
         material_count: count("SELECT COUNT(*) FROM materials WHERE workspace_id = ?1")?,
-        worker_count: count("SELECT COUNT(*) FROM workers WHERE workspace_id = ?1 AND left_at IS NULL")?,
+        worker_count: count("SELECT COUNT(*) FROM workers WHERE workspace_id = ?1 AND left_at IS NULL AND kind = 'person'")?,
         working_count: count("SELECT COUNT(*) FROM workers WHERE workspace_id = ?1 AND status = 'working' AND left_at IS NULL")?,
         open_assignments: count(
             "SELECT COUNT(*) FROM assignments a JOIN workers w ON w.id = a.worker_id
@@ -695,6 +730,7 @@ pub fn restock_material(state: State<'_, AppState>, id: i64, amount: f64, note: 
     let tx = conn.transaction()?;
     let (ws, name, unit, _) = material_basics(&tx, id)?;
     need_write(&state, ws)?;
+    no_manual_stock(&tx, id, &name)?;
     tx.execute("UPDATE materials SET quantity = quantity + ?1 WHERE id = ?2", params![amount, id])?;
     log(&tx, Log {
         workspace_id: ws, material_id: Some(id), material_name: &name, unit: &unit,
@@ -714,6 +750,7 @@ pub fn correct_stock(state: State<'_, AppState>, id: i64, quantity: f64, note: O
     let tx = conn.transaction()?;
     let (ws, name, unit, old) = material_basics(&tx, id)?;
     need_write(&state, ws)?;
+    no_manual_stock(&tx, id, &name)?;
     let delta = quantity - old;
     if delta.abs() < EPS {
         return Ok(());
@@ -734,8 +771,8 @@ pub fn list_workers(state: State<'_, AppState>, workspace_id: i64) -> Result<Vec
     need_ws(&state, workspace_id)?;
     let conn = lock(&state)?;
     let mut stmt = conn.prepare(
-        "SELECT id, name, role, phone, notes, created_at, email, supervisor_id, status, status_note, status_since, left_at, leave_reason FROM workers
-          WHERE workspace_id = ?1 ORDER BY name COLLATE NOCASE",
+        "SELECT id, name, role, phone, notes, created_at, email, supervisor_id, status, status_note, status_since, left_at, leave_reason, company, card_id FROM workers
+          WHERE workspace_id = ?1 AND kind = 'person' ORDER BY name COLLATE NOCASE",
     )?;
     let mut workers = stmt
         .query_map([workspace_id], |r| {
@@ -753,6 +790,8 @@ pub fn list_workers(state: State<'_, AppState>, workspace_id: i64) -> Result<Vec
                 status_since: r.get(10)?,
                 left_at: r.get(11)?,
                 leave_reason: r.get(12)?,
+                company: r.get(13)?,
+                card_id: r.get(14)?,
                 holdings: Vec::new(),
             })
         })?
@@ -793,10 +832,23 @@ pub fn save_worker(state: State<'_, AppState>, input: WorkerInput) -> Result<i64
         return invalid("Bitte eine gültige E-Mail-Adresse eingeben (z. B. name@firma.de).");
     }
     let supervisor = input.supervisor_id;
+    let company = input.company.unwrap_or_default().trim().to_string();
+    let card = input.card_id.unwrap_or_default().trim().to_string();
 
     let conn = lock(&state)?;
     check_workspace(&conn, input.workspace_id)?;
     need_write(&state, input.workspace_id)?;
+    if !card.is_empty() {
+        let key = crate::devices::code_key(&card);
+        let mut stmt = conn.prepare("SELECT name, card_id FROM workers WHERE workspace_id = ?1 AND id IS NOT ?2 AND card_id <> ''")?;
+        let taken = stmt
+            .query_map(params![input.workspace_id, input.id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .filter_map(|r| r.ok())
+            .find(|(_, c)| crate::devices::code_key(c) == key);
+        if let Some((who, _)) = taken {
+            return invalid(format!("Die Karten-ID „{card}“ hat schon {who}."));
+        }
+    }
 
     if let Some(sup) = supervisor {
         let sup_ws: Option<i64> =
@@ -820,9 +872,9 @@ pub fn save_worker(state: State<'_, AppState>, input: WorkerInput) -> Result<i64
     match input.id {
         Some(id) => {
             let n = conn.execute(
-                "UPDATE workers SET name = ?1, role = ?2, phone = ?3, notes = ?4, email = ?5, supervisor_id = ?6
+                "UPDATE workers SET name = ?1, role = ?2, phone = ?3, notes = ?4, email = ?5, supervisor_id = ?6, company = ?9, card_id = ?10
                   WHERE id = ?7 AND workspace_id = ?8",
-                params![name, role, phone, notes, email, supervisor, id, input.workspace_id],
+                params![name, role, phone, notes, email, supervisor, id, input.workspace_id, company, card],
             )?;
             if n == 0 {
                 return invalid("Diesen Mitarbeiter gibt es nicht mehr.");
@@ -831,8 +883,8 @@ pub fn save_worker(state: State<'_, AppState>, input: WorkerInput) -> Result<i64
         }
         None => {
             conn.execute(
-                "INSERT INTO workers (workspace_id, name, role, phone, notes, email, supervisor_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![input.workspace_id, name, role, phone, notes, email, supervisor],
+                "INSERT INTO workers (workspace_id, name, role, phone, notes, email, supervisor_id, company, card_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![input.workspace_id, name, role, phone, notes, email, supervisor, company, card],
             )?;
             Ok(conn.last_insert_rowid())
         }
@@ -859,7 +911,8 @@ pub fn delete_worker(state: State<'_, AppState>, id: i64) -> Result<()> {
 
 const ASSIGNMENT_SELECT: &str = "
     SELECT a.id, a.material_id, m.name, m.unit, a.worker_id, w.name,
-           a.quantity, a.returned, a.consumed, a.note, a.assigned_at, a.closed_at, m.workspace_id, a.received_at
+           a.quantity, a.returned, a.consumed, a.note, a.assigned_at, a.closed_at, m.workspace_id, a.received_at,
+           a.device_id, (SELECT d.code FROM devices d WHERE d.id = a.device_id)
       FROM assignments a
       JOIN materials m ON m.id = a.material_id
       JOIN workers   w ON w.id = a.worker_id";
@@ -884,6 +937,8 @@ fn assignment_from_row(r: &Row) -> rusqlite::Result<Assignment> {
         closed_at: r.get(11)?,
         workspace_id: r.get(12)?,
         received_at: r.get(13)?,
+        device_id: r.get(14)?,
+        device_code: r.get(15)?,
     })
 }
 
@@ -941,6 +996,7 @@ pub fn assign_material(
     if ws != worker_ws {
         return invalid("Dieser Mitarbeiter gehört zu einer anderen Firma.");
     }
+    no_manual_stock(&tx, material_id, &name)?;
     if quantity > stock + EPS {
         return invalid(format!("Nur noch {} {unit} „{name}“ auf Lager.", fmt_qty(stock)));
     }
@@ -1000,6 +1056,9 @@ pub fn return_assignment(state: State<'_, AppState>, id: i64, amount: f64, note:
         params![amount, closes, id],
     )?;
     tx.execute("UPDATE materials SET quantity = quantity + ?1 WHERE id = ?2", params![amount, a.material_id])?;
+    if closes {
+        release_device(&tx, &a, "available")?;
+    }
     log(&tx, Log {
         workspace_id: a.workspace_id, material_id: Some(a.material_id), material_name: &a.material_name,
         unit: &a.unit, worker_name: Some(&a.worker_name), kind: "return", quantity: amount,
@@ -1020,6 +1079,8 @@ pub fn consume_assignment(state: State<'_, AppState>, id: i64, note: Option<Stri
         "UPDATE assignments SET consumed = consumed + ?1, closed_at = datetime('now','localtime') WHERE id = ?2",
         params![a.outstanding, id],
     )?;
+    // Ein „verbrauchtes“ Einzelgerät ist weg (verloren/kaputt) → ausgesondert.
+    release_device(&tx, &a, "retired")?;
     log(&tx, Log {
         workspace_id: a.workspace_id, material_id: Some(a.material_id), material_name: &a.material_name,
         unit: &a.unit, worker_name: Some(&a.worker_name), kind: "used", quantity: a.outstanding,
@@ -1326,6 +1387,9 @@ pub fn import_materials(state: State<'_, AppState>, workspace_id: i64, rows: Vec
         }
         match existing {
             Some(_) if !add => res.skipped += 1,
+            Some((id, _)) if qty > 0.0 && crate::devices::is_tracked(&tx, id)? => {
+                res.errors.push((line, "wird über Einzelgeräte geführt – Bestand nicht addierbar".into()));
+            }
             Some((id, old_name)) => {
                 tx.execute(
                     "UPDATE materials SET quantity = quantity + ?1,

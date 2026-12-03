@@ -1,13 +1,17 @@
 // Hide the console window on Windows in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod anforderung;
 mod auth;
 mod commands;
 mod db;
+mod devices;
 mod error;
 mod import;
 mod remote;
+mod webform;
 
+mod vorgang;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -125,6 +129,33 @@ fn main() {
             commands::delete_catalog_item,
             commands::import_materials,
             import::parse_import,
+            devices::list_devices,
+            devices::scan_device,
+            devices::save_device,
+            devices::delete_device,
+            devices::set_device_status,
+            devices::import_devices,
+            vorgang::list_firms,
+            vorgang::save_firm,
+            vorgang::firm_new_code,
+            vorgang::portal_info,
+            vorgang::portal_submit,
+            vorgang::portal_status,
+            vorgang::open_vorgang,
+            vorgang::commit_handover,
+            vorgang::close_vorgang,
+            vorgang::beleg_signature,
+            vorgang::device_belege,
+            devices::return_devices,
+            devices::qr_svgs,
+            anforderung::submit_material_request,
+            anforderung::list_material_requests,
+            anforderung::request_signature,
+            anforderung::reject_material_request,
+            webform::web_config,
+            webform::web_set,
+            webform::web_export,
+            webform::web_sync,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Stockroom");

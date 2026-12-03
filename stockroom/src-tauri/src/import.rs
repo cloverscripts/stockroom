@@ -30,8 +30,29 @@ fn cell(c: &Data) -> Value {
         }
         Data::Bool(b) => Value::from(if *b { "ja" } else { "nein" }),
         Data::Error(_) => Value::Null,
+        // Datumszellen als „JJJJ-MM-TT“ (Uhrzeit wird hier nicht gebraucht)
+        Data::DateTime(d) => serial_to_iso(d.as_f64()).map_or(Value::Null, Value::from),
+        Data::DateTimeIso(s) => Value::from(s.get(..10).unwrap_or(s)),
         other => Value::from(other.to_string()),
     }
+}
+
+/// Excel-Seriennummer (Tage seit 30.12.1899) → „JJJJ-MM-TT“.
+pub fn serial_to_iso(v: f64) -> Option<String> {
+    if !v.is_finite() || !(1.0..2_958_466.0).contains(&v) {
+        return None;
+    }
+    // Tage seit 1970-01-01, dann Kalenderdatum (Algorithmus nach H. Hinnant)
+    let z = v.floor() as i64 - 25_569 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    Some(format!("{y:04}-{m:02}-{d:02}"))
 }
 
 /// Leere Zeilen am Ende und leere Spalten rechts entfernen.
@@ -131,6 +152,14 @@ mod tests {
         assert_eq!(r[1][0], Value::from("Weste; orange"));
         assert_eq!(r[1][1], Value::from("1,5"));
     }
+    #[test]
+    fn excel_datum() {
+        assert_eq!(serial_to_iso(25_569.0).as_deref(), Some("1970-01-01"));
+        assert_eq!(serial_to_iso(46_722.0).as_deref(), Some("2027-12-01"));
+        assert_eq!(serial_to_iso(45_351.5).as_deref(), Some("2024-02-29"));
+        assert_eq!(serial_to_iso(-3.0), None);
+    }
+
     #[test]
     fn cp1252() {
         assert_eq!(decode(&[0x47, 0xFC, 0x6C, 0x74]), "Gült");

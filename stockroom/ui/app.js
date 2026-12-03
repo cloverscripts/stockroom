@@ -69,6 +69,8 @@
     userx: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="m17 8 5 5"/><path d="m22 8-5 5"/>',
     copy: '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+    printer: '<path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/>',
+    qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M21 14v.01"/><path d="M17 21h4v-4"/>',
   };
   const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
   const hydrateIcons = (root = document) => $$('i[data-icon]', root).forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
@@ -504,15 +506,15 @@
       body.innerHTML = rows.length ? rows.map((m) => {
         const s = stockStatus(m), r = reach(m);
         return `<tr>
-          <td><div class="cell-t">${esc(m.name)}</div><div class="cell-s">${[m.category ? `<span class="cat">${esc(m.category)}</span>` : '', m.serial ? `<span class="mono" title="Seriennummer">SN ${esc(m.serial)}</span>` : '', esc(m.notes)].filter(Boolean).join(' · ')}</div></td>
+          <td><div class="cell-t">${esc(m.name)}</div><div class="cell-s">${[m.category ? `<span class="cat">${esc(m.category)}</span>` : '', m.serial ? `<span class="mono" title="Seriennummer">SN ${esc(m.serial)}</span>` : '', m.devices > 0 ? `${m.devices} Geräte${m.tuevSoon ? ` · <span class="tuev tuev-soon">${m.tuevSoon}× TÜV fällig</span>` : ''}` : '', esc(m.notes)].filter(Boolean).join(' · ')}</div></td>
           <td><div class="metric"><div class="metric-top"><b>${num(m.quantity)} <span class="muted" style="font-weight:400">${esc(m.unit)}</span></b><span>${m.minStock > 0 ? `min ${num(m.minStock)}` : ''}</span></div>${stockMeter(m)}</div></td>
           <td>${metric(r.label, r.sub, r.pct, r.days != null && r.days <= 14)}</td>
           <td class="nw">${m.out > EPS ? qty(m.out, m.unit) : '<span class="faint">—</span>'}</td>
           <td><span class="badge ${s.cls}">${s.label}</span></td>
           <td class="actions">
-            <button class="icon-btn" data-action="assign" data-id="${m.id}" title="An Mitarbeiter ausgeben">${icon('send')}</button>
+            ${m.devices > 0 ? `<button class="icon-btn" data-go="devices" title="${m.devices} Einzelgeräte – Ausgabe per Lager-Scan">${icon('qr')}</button>` : `<button class="icon-btn" data-action="assign" data-id="${m.id}" title="An Mitarbeiter ausgeben">${icon('send')}</button>
             <button class="icon-btn" data-action="restock" data-id="${m.id}" title="Einlagern">${icon('plusCircle')}</button>
-            <button class="icon-btn" data-action="correct" data-id="${m.id}" title="Bestand korrigieren">${icon('sliders')}</button>
+            <button class="icon-btn" data-action="correct" data-id="${m.id}" title="Bestand korrigieren">${icon('sliders')}</button>`}
             <button class="icon-btn" data-action="editMaterial" data-id="${m.id}" title="Bearbeiten">${icon('edit')}</button>
             <button class="icon-btn" data-action="deleteMaterial" data-id="${m.id}" title="Löschen">${icon('trash')}</button>
           </td></tr>`;
@@ -2055,6 +2057,10 @@
     const user = status.user || (await loginLoop(status));
     await enterApp(user);
   }
+  // Schnittstelle für Zusatz-Seiten (geraete.js: Geräte, Lager-Scan, Anforderungen)
+  window.SR = { $, $$, esc, num, icon, modal, confirmDialog, call, toast, fail, state, setHeader, refresh, go, VIEWS,
+    isAdmin, canWrite, asRequest, fullDate, ago, loadWorkers, loadMaterials, REQUEST_SENT, WS_CMDS, WRITE_CMDS };
+  if (window.SR_EXT) window.SR_EXT(window.SR);
   boot();
 })();
 

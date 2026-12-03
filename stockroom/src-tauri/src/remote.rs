@@ -193,6 +193,33 @@ fn dispatch_remote(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value> {
             a.get("openOnly").and_then(|v| v.as_bool()),
         )?),
         "list_catalog" => to(commands::list_catalog(st())?),
+        "list_devices" => to(crate::devices::list_devices(st(), gi(a, "workspaceId")?)?),
+        "scan_device" => to(crate::devices::scan_device(st(), gi(a, "workspaceId")?, gs(a, "code")?)?),
+        "list_material_requests" => to(crate::anforderung::list_material_requests(
+            st(),
+            gi(a, "workspaceId")?,
+            a.get("openOnly").and_then(|v| v.as_bool()),
+        )?),
+        "submit_material_request" => {
+            let items = serde_json::from_value(a.get("items").cloned().unwrap_or(Value::Null))
+                .map_err(|e| AppError::Invalid(format!("Ungültige Positionen: {e}")))?;
+            to(crate::anforderung::submit_material_request(
+                st(), gi(a, "workspaceId")?, oi(a, "workerId"), oi(a, "firmId"), os(a, "personName"), os(a, "company"),
+                items, os(a, "note"), os(a, "signature"),
+            )?)
+        }
+        "portal_info" => to(crate::vorgang::portal_info(st(), gs(a, "code")?)?),
+        "portal_status" => to(crate::vorgang::portal_status(st(), gs(a, "code")?, gs(a, "reference")?)?),
+        "portal_submit" => {
+            let items = serde_json::from_value(a.get("items").cloned().unwrap_or(Value::Null))
+                .map_err(|e| AppError::Invalid(format!("Ungültige Positionen: {e}")))?;
+            to(crate::vorgang::portal_submit(st(), gs(a, "code")?, items, os(a, "personName"), os(a, "note"), os(a, "signature"))?)
+        }
+        "list_firms" => to(crate::vorgang::list_firms(st(), gi(a, "workspaceId")?)?),
+        "qr_svgs" => {
+            let texts = serde_json::from_value(a.get("texts").cloned().unwrap_or(Value::Null)).map_err(|e| AppError::Invalid(e.to_string()))?;
+            to(crate::devices::qr_svgs(st(), texts)?)
+        }
         "change_password" => to(auth::change_password(st(), gs(a, "oldPassword")?, gs(a, "newPassword")?)?),
         "submit_request" => to(submit_request(st(), gs(a, "command")?, a.get("payload").cloned().unwrap_or(Value::Null))?),
         "list_requests" => to(list_requests(st())?),
