@@ -1124,9 +1124,12 @@
         stage.addEventListener('click', async (e) => {
           const card = e.target.closest('[data-theme]');
           if (card) {
-            theme = card.dataset.theme; $('#catQ', form).value = '';
+            theme = card.dataset.theme; // Suchbegriff bleibt stehen und filtert gleich die Artikel der Branche
             api.call('set_setting', { key, value: theme }).catch(() => {});
-            return paint();
+            paint();
+            // Suchbegriff passte nur zur Branche, nicht zu Artikeln: ganze Liste zeigen
+            if (!$$('.cat-item', stage).some((it) => it.style.display !== 'none')) { $('#catQ', form).value = ''; filter(); }
+            return;
           }
           const del = e.target.closest('[data-del-tpl]');
           if (del) {
@@ -1251,7 +1254,7 @@
           <b>Datei wählen oder hierher ziehen</b><div class="muted" style="font-size:13px;margin-top:4px" id="impName">Eine Zeile pro Material, Spaltennamen in der ersten Zeile (z. B. Bezeichnung, Menge, Einheit, Seriennummer).</div></label>
         <div id="impStage"></div>
         ${!api.isPreview && !asRequest() ? '<label class="check import-labels"><input type="checkbox" name="labels">Nach dem Import QR-Codes für diese Datei auswählen</label>' : ''}`,
-      onOpen(form) {
+      onOpen(form, close) {
         const stage = $('#impStage', form), drop = $('#impDrop', form);
         const paint = () => {
           const rows = sheets[sheetIdx].rows, head = rows[headerRow] || [];
@@ -1280,7 +1283,17 @@
           try {
             const data = Array.from(new Uint8Array(await file.arrayBuffer()));
             sheets = await api.call('parse_import', { name: file.name, data });
-            sheetIdx = Math.max(0, sheets.findIndex((s) => s.rows.length > 1));
+            // Geräteliste (Spalte „Geräte-ID“, eine Zeile = ein Gerät) → Geräte-Import statt Material-Import
+            const isDev = (s) => s.rows.slice(0, 15).some((r) => (r || []).some((c) => /^\s*ger(ä|ae)te[\s._-]?id\s*$/i.test(cellText(c))));
+            if (window.SR.G && window.SR.G.importDevices && sheets.some(isDev)) {
+              close();
+              toast('Geräteliste erkannt (Spalte „Geräte-ID“) – Import als Einzelgeräte mit TÜV.');
+              return window.SR.G.importDevices({ sheets, name: file.name });
+            }
+            // bestes Tabellenblatt: meiste bekannte Spaltennamen, Anleitungs-Blätter zuletzt
+            const score = (s) => { const h = impHeaderRow(s.rows); const known = Object.keys(impAutoMap(s.rows[h] || [])).length;
+              return (/anleitung|hinweis|info|start|readme/i.test(s.name) ? -1e6 : 0) + known * 1e4 + Math.min(s.rows.length, 9999); };
+            sheetIdx = sheets.reduce((best, s, i) => (score(s) > score(sheets[best]) ? i : best), 0);
             headerRow = impHeaderRow(sheets[sheetIdx].rows); map = impAutoMap(sheets[sheetIdx].rows[headerRow] || []);
             $('#impName', form).textContent = `${file.name} · ${plural(sheets.length, 'Tabellenblatt', 'Tabellenblätter')}`;
             paint();

@@ -305,9 +305,10 @@ window.SR_EXT = (SR) => {
     ['notes', 'Bemerkung', [/bemerk/i, /notiz/i, /hinweis/i]],
   ];
   const cellStr = (v) => (v == null ? '' : String(v).trim());
+  const HDR_ID = /^\s*ger(ä|ae)te[\s._-]?id\s*$/i;
   const findHeader = (rows) => {
     for (let i = 0; i < Math.min(rows.length, 15); i++) {
-      if ((rows[i] || []).some((c) => /ger(ä|ae)te.?id|bezeichnung/i.test(cellStr(c)))) return i;
+      if ((rows[i] || []).some((c) => HDR_ID.test(cellStr(c)) || /^\s*bezeichnung\s*$/i.test(cellStr(c)))) return i;
     }
     return 0;
   };
@@ -321,7 +322,7 @@ window.SR_EXT = (SR) => {
     }
     return map;
   };
-  G.importDevices = () => {
+  G.importDevices = (pre) => {
     const st = { sheets: [], sheet: null, hdr: 0, map: {} };
     const dataRows = () => {
       const out = [];
@@ -363,6 +364,13 @@ window.SR_EXT = (SR) => {
       subtitle: 'Excel (.xlsx, .xls, .ods) oder CSV · eine Zeile = ein Gerät',
       body: '<div class="field"><label for="dImpFile">Datei</label><input id="dImpFile" type="file" accept=".xlsx,.xlsm,.xls,.ods,.csv,.txt"></div><div id="dImpStage" class="muted">Bitte eine Datei wählen.</div>',
       onOpen: (form) => {
+        const pick = () => st.sheets.find((s) => s.rows.slice(0, 15).some((r) => (r || []).some((c) => HDR_ID.test(cellStr(c))))) || st.sheets[0];
+        if (pre) {
+          st.sheets = pre.sheets; st.sheet = pick();
+          $('#dImpFile', form).closest('.field').innerHTML = `<p>Datei <b>${esc(pre.name)}</b> · Blatt „${esc(st.sheet.name)}“</p>`;
+          paintStage(form);
+          return;
+        }
         $('#dImpFile', form).addEventListener('change', async (e) => {
           const f = e.target.files[0];
           if (!f) return;
@@ -371,7 +379,7 @@ window.SR_EXT = (SR) => {
           try {
             const data = Array.from(new Uint8Array(await f.arrayBuffer()));
             st.sheets = await call('parse_import', { name: f.name, data });
-            st.sheet = st.sheets.find((s) => s.rows.slice(0, 15).some((r) => r.some((c) => /ger(ä|ae)te.?id/i.test(cellStr(c))))) || st.sheets[0];
+            st.sheet = pick();
             paintStage(form);
           } catch (err) { stage.textContent = String(err); }
         });
