@@ -1057,7 +1057,7 @@
     const cur = () => THEMES.find((t) => t.id === theme);
 
     const pickerHtml = () => `<div class="th-grid" id="thGrid">${THEMES.map((t, i) => `
-      <button type="button" class="th-card ${t.id === theme ? 'on' : ''}" data-theme="${t.id}" data-q="${esc((t.name + ' ' + t.desc + ' ' + t.items.map((x) => x.name).join(' ')).toLowerCase())}">
+      <button type="button" class="th-card ${t.id === theme ? 'on' : ''}" data-catalog-theme="${t.id}" data-q="${esc((t.name + ' ' + t.desc + ' ' + t.items.map((x) => x.name).join(' ')).toLowerCase())}">
         <span class="th-n mono">${String(i + 1).padStart(2, '0')}</span>
         <b>${esc(t.name)}</b><small>${esc(t.desc)}</small><span class="th-count mono">${t.items.length} Teile</span></button>`).join('')}</div>`;
     const listHtml = () => {
@@ -1122,9 +1122,9 @@
           kids.forEach((k, i) => M.animate(k, [{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }], { duration: 420, delay: Math.min(i, 30) * 18 }));
         };
         stage.addEventListener('click', async (e) => {
-          const card = e.target.closest('[data-theme]');
+          const card = e.target.closest('button[data-catalog-theme]');
           if (card) {
-            theme = card.dataset.theme; $('#catQ', form).value = '';
+            theme = card.dataset.catalogTheme; $('#catQ', form).value = '';
             api.call('set_setting', { key, value: theme }).catch(() => {});
             return paint();
           }
@@ -1251,7 +1251,8 @@
           <b>Datei wählen oder hierher ziehen</b><div class="muted" style="font-size:13px;margin-top:4px" id="impName">Eine Zeile pro Material, Spaltennamen in der ersten Zeile (z. B. Bezeichnung, Menge, Einheit, Seriennummer).</div></label>
         <div id="impStage"></div>
         ${!api.isPreview && !asRequest() ? '<label class="check import-labels"><input type="checkbox" name="labels">Nach dem Import QR-Codes für diese Datei auswählen</label>' : ''}`,
-      onOpen(form) {
+      onOpen(form, close) {
+        let loadId = 0;
         const stage = $('#impStage', form), drop = $('#impDrop', form);
         const paint = () => {
           const rows = sheets[sheetIdx].rows, head = rows[headerRow] || [];
@@ -1275,16 +1276,29 @@
         };
         const load = async (file) => {
           if (!file) return;
+          const id = ++loadId;
+          sheets = null;
+          stage.replaceChildren();
           if (file.size > 15 * 1024 * 1024) return fail('Die Datei ist zu groß (höchstens 15 MB).');
           $('#impName', form).textContent = `${file.name} wird gelesen …`;
           try {
             const data = Array.from(new Uint8Array(await file.arrayBuffer()));
-            sheets = await api.call('parse_import', { name: file.name, data });
+            const parsed = await api.call('parse_import', { name: file.name, data });
+            if (id !== loadId || !form.isConnected) return;
+            const deviceSheet = window.SR.G.findDeviceSheet(parsed);
+            if (deviceSheet) {
+              if (asRequest()) throw 'Einzelgeräte bitte am Lager-PC mit Schreibrechten importieren.';
+              const printLabels = !!form.elements.labels?.checked;
+              await close();
+              window.SR.G.importDevices(parsed, deviceSheet, printLabels);
+              return;
+            }
+            sheets = parsed;
             sheetIdx = Math.max(0, sheets.findIndex((s) => s.rows.length > 1));
             headerRow = impHeaderRow(sheets[sheetIdx].rows); map = impAutoMap(sheets[sheetIdx].rows[headerRow] || []);
             $('#impName', form).textContent = `${file.name} · ${plural(sheets.length, 'Tabellenblatt', 'Tabellenblätter')}`;
             paint();
-          } catch (e) { sheets = null; stage.innerHTML = ''; $('#impName', form).textContent = file.name; fail(e); }
+          } catch (e) { if (id !== loadId || !form.isConnected) return; sheets = null; stage.innerHTML = ''; $('#impName', form).textContent = file.name; fail(e); }
         };
         $('#impFile', form).addEventListener('change', (e) => load(e.target.files[0]));
         drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
