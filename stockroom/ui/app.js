@@ -1670,8 +1670,8 @@
               ${pwField('au-pw2', 'password2', 'Passwort wiederholen', 'new-password')}`
             : `
               <div class="field"><label for="au-un">Benutzername</label><input id="au-un" name="username" maxlength="32" autocomplete="username" required /></div>
-              ${pwField('au-pw', 'password', 'Passwort', 'current-password')}
-              <label class="check" style="margin:2px 0 12px"><input type="checkbox" name="remember" value="1" checked /> Angemeldet bleiben (beim nächsten Start ohne Passwort)</label>`}
+              ${pwField('au-pw', 'password', 'Passwort', 'current-password')}`}
+            <label class="check" style="margin:2px 0 12px"><input type="checkbox" name="remember" value="1" checked /> Angemeldet bleiben (beim nächsten Start ohne Passwort)</label>
             <button type="submit" class="btn primary auth-submit"><span>${setup ? 'Firma & Konto anlegen' : 'Anmelden'}</span>${icon('send', 'sm')}<i class="auth-load"></i></button>
             <div class="auth-alt">
               ${api.isRemote()
@@ -1703,7 +1703,7 @@
           if (setup && d.password !== d.password2) throw 'Die beiden Passwörter stimmen nicht überein.';
           btn.disabled = true; btn.classList.add('loading');
           const user = setup
-            ? await api.call('setup_admin', { company: d.company || null, displayName: d.displayName, username: d.username, password: d.password })
+            ? await api.call('setup_admin', { company: d.company || null, displayName: d.displayName, username: d.username, password: d.password, remember: !!d.remember })
             : await api.call('login', { username: d.username, password: d.password, remember: !!d.remember });
           await M.animate(el, [{ opacity: 1 }, { opacity: 0, transform: 'scale(1.02)' }], { duration: 380, easing: M.IN });
           el.remove();
@@ -1739,10 +1739,11 @@
       document.body.appendChild(el);
       M.animate(el, [{ opacity: 0 }, { opacity: 1 }], { duration: 400 });
       const box = $('#jnBox', el);
-      let poll = 0, tick = 0;
+      let poll = 0, tick = 0, creds = null;
       const stop = () => { clearInterval(poll); clearInterval(tick); };
 
       const showForm = () => {
+        creds = null;
         box.innerHTML = `<form novalidate autocomplete="off">
           <div class="kicker">Firma beitreten</div><h2>Mit Einladungscode</h2>
           <div class="form-error" role="alert"></div>
@@ -1752,6 +1753,7 @@
           <div class="field"><label for="jn-un">Benutzername</label><input id="jn-un" name="username" maxlength="32" required placeholder="z. B. a.kaya" /></div>
           ${pwField('jn-pw', 'password', 'Passwort', 'new-password')}
           ${pwField('jn-pw2', 'password2', 'Passwort wiederholen', 'new-password')}
+          <label class="check" style="margin:2px 0 12px"><input type="checkbox" name="remember" value="1" checked /> Angemeldet bleiben (beim nächsten Start ohne Passwort)</label>
           <button type="submit" class="btn primary auth-submit"><span>Beitritt anfragen</span>${icon('send', 'sm')}<i class="auth-load"></i></button>
           <div class="auth-alt"><span></span><button type="button" class="link" id="jnBack">Zurück</button></div>
         </form>`;
@@ -1769,6 +1771,7 @@
             btn.disabled = true; btn.classList.add('loading');
             $('span', btn).textContent = 'Admin-PC wird gesucht …';
             const cfg = await api.call('join_company', { invite: d.invite, displayName: d.displayName, username: d.username, password: d.password });
+            creds = { username: cfg.username || d.username, password: d.password, remember: !!d.remember };
             showWaiting(cfg);
           } catch (e2) {
             btn.disabled = false; btn.classList.remove('loading'); $('span', btn).textContent = 'Beitritt anfragen';
@@ -1785,24 +1788,42 @@
           <div class="meter thick wait-bar"><i></i></div>
           <div class="progress-meta"><span id="jnState">Prüfe alle 3 Sekunden …</span><span id="jnTime">0 s</span></div>
           <div class="auth-alt" style="margin-top:22px"><span class="kicker">Falsch?</span><button type="button" class="link" id="jnCancel">Anfrage zurückziehen</button></div>`;
-        $('#jnCancel', box).onclick = async () => { stop(); await api.call('client_reset'); location.reload(); };
+        $('#jnCancel', box).onclick = async () => { creds = null; stop(); await api.call('client_reset'); location.reload(); };
         tick = setInterval(() => { const s = Math.floor((performance.now() - t0) / 1000); $('#jnTime', box).textContent = s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; }, 500);
+        let busy = false;
         const check = async () => {
+          if (busy) return;
+          busy = true;
           try {
             const st = await api.call('join_status');
             if (st === 'accepted' || st === 'remote') {
               stop();
-              $('#jnState', box).textContent = 'Freigegeben!';
-              await new Promise((r) => setTimeout(r, 600));
+              let user = null;
+              if (creds) {
+                $('#jnState', box).textContent = 'Freigegeben! Melde an …';
+                const c = creds; creds = null;
+                api.setRemote(true);
+                try {
+                  user = await api.call('login', { username: c.username, password: c.password, remember: c.remember });
+                } catch (_) { /* Fallback auf normale Anmeldung */ }
+              } else {
+                $('#jnState', box).textContent = 'Freigegeben!';
+                await new Promise((r) => setTimeout(r, 600));
+              }
+              const nextCfg = await api.call('client_config');
               await M.animate(el, [{ opacity: 1 }, { opacity: 0 }], { duration: 300, easing: M.IN });
-              el.remove(); resolve(await api.call('client_config'));
+              el.remove(); resolve({ cfg: nextCfg, user });
+              return;
             } else if (st === 'rejected' || st === 'unknown') {
               stop();
+              creds = null;
               box.innerHTML = `<div class="kicker">Beitritt</div><h2>Abgelehnt</h2><p class="muted" style="margin-bottom:18px">Ein Administrator hat die Anfrage abgelehnt oder sie existiert nicht mehr.</p>
                 <button type="button" class="btn primary auth-submit" id="jnAgain">Erneut versuchen</button>`;
               $('#jnAgain', box).onclick = async () => { await api.call('client_reset'); showForm(); };
+              return;
             } else { $('#jnState', box).textContent = 'Noch nicht freigegeben · prüfe alle 3 Sekunden …'; }
           } catch (e) { $('#jnState', box).textContent = String(e).slice(0, 90); }
+          busy = false;
         };
         poll = setInterval(check, 3000); check();
       };
@@ -2043,8 +2064,10 @@
     for (;;) {
       const r = await authScreen(status, notice);
       if (r && r.action === 'join') {
-        state.remoteCfg = await joinScreen();
+        const joined = await joinScreen();
+        state.remoteCfg = joined.cfg;
         api.setRemote(true);
+        if (joined.user) return joined.user;
         status = { needsSetup: false, company: state.remoteCfg.company, host: state.remoteCfg.host };
         notice = 'Freigegeben! Bitte mit Ihrem neuen Konto anmelden.';
         continue;
@@ -2056,7 +2079,7 @@
   // ───────────── Start ─────────────
   async function boot() {
     hydrateIcons();
-    $('#modeLabel').textContent = api.isPreview ? 'Vorschau · Demodaten' : 'v2.3.1 · Daten auf diesem PC';
+    $('#modeLabel').textContent = api.isPreview ? 'Vorschau · Demodaten' : 'v2.3.2 · Daten auf diesem PC';
     const bar = $('#splashBar'), step = $('#splashStep'), time = $('#splashTime');
     const t0 = performance.now();
     const iv = setInterval(() => (time.textContent = secs(performance.now() - t0)), 30);
@@ -2077,10 +2100,17 @@
     const splash = $('#splash');
     await M.animate(splash, [{ opacity: 1 }, { opacity: 0 }], { duration: 400, easing: M.IN });
     splash.remove();
-    if (status.pending) { state.remoteCfg = await joinScreen(status.pending); api.setRemote(true); status = { needsSetup: false, company: state.remoteCfg.company, host: state.remoteCfg.host }; }
+    let notice = '';
+    if (status.pending) {
+      const joined = await joinScreen(status.pending);
+      state.remoteCfg = joined.cfg;
+      api.setRemote(true);
+      status = { needsSetup: false, user: joined.user || null, company: state.remoteCfg.company, host: state.remoteCfg.host };
+      if (!status.user) notice = 'Freigegeben! Bitte einmal mit Ihrem neuen Konto anmelden.';
+    }
     // Mitarbeiter-PC: gemerkte Anmeldung beim Admin-PC wiederherstellen
     if (api.isRemote() && !status.user) { try { const u = await api.call('remote_resume'); if (u) status.user = u; } catch (_) { /* dann normale Anmeldung */ } }
-    const user = status.user || (await loginLoop(status));
+    const user = status.user || (await loginLoop(status, notice));
     await enterApp(user);
   }
   // Schnittstelle für Zusatz-Seiten (geraete.js: Geräte, Lager-Scan, Anforderungen)
