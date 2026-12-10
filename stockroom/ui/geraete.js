@@ -268,20 +268,54 @@ window.SR_EXT = (SR) => {
     });
   }
 
+  const imgDataCache = {};
+  async function loadAssetDataUrl(path) {
+    if (imgDataCache[path]) return imgDataCache[path];
+    try {
+      const res = await fetch(path);
+      if (!res.ok) return path;
+      const blob = await res.blob();
+      const url = await new Promise((resolve, reject) => {
+        const r = new FileReader();
+        r.onload = () => resolve(String(r.result || path));
+        r.onerror = () => reject(r.error);
+        r.readAsDataURL(blob);
+      });
+      imgDataCache[path] = url;
+      return url;
+    } catch (_) {
+      return path;
+    }
+  }
+  async function waitPrintImages(root) {
+    const imgs = [...root.querySelectorAll('img')];
+    await Promise.all(imgs.map((img) => {
+      if (img.complete && img.naturalWidth > 0) return img.decode ? img.decode().catch(() => {}) : Promise.resolve();
+      return new Promise((res) => {
+        const fin = () => { if (img.decode) img.decode().catch(() => {}).finally(res); else res(); };
+        img.addEventListener('load', fin, { once: true });
+        img.addEventListener('error', res, { once: true });
+      });
+    }));
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+  }
+
   async function printLabels(labels, isOpen, progress) {
+    const logoSrc = await loadAssetDataUrl('assets/logo-icon.png');
     const box = document.createElement('div');
     box.id = 'printLabels';
     for (let i = 0; i < labels.length; i += 100) {
       const batch = labels.slice(i, i + 100);
       const svgs = await call('qr_svgs', { texts: batch.map((l) => l.code) });
       if (!isOpen()) return;
-      box.insertAdjacentHTML('beforeend', batch.map((l, j) => `<div class="label">${svgs[j]}<div class="lt"><div class="lt-head"><img class="label-logo" src="assets/logo-icon.png" alt=""><b>${esc(l.title)}</b></div>
+      box.insertAdjacentHTML('beforeend', batch.map((l, j) => `<div class="label">${svgs[j]}<div class="lt"><div class="lt-head"><img class="label-logo" src="${logoSrc}" alt=""><b>${esc(l.title)}</b></div>
         ${l.detail ? `<span>${esc(l.detail)}</span>` : ''}${l.serial ? `<span>SN ${esc(l.serial)}</span>` : ''}</div></div>`).join(''));
       progress(i + batch.length, labels.length);
     }
     document.getElementById('printLabels')?.remove();
     document.body.appendChild(box);
     document.body.classList.add('printing-labels');
+    await waitPrintImages(box);
     const done = () => {
       box.remove();
       if (!document.getElementById('printLabels')) document.body.classList.remove('printing-labels');
@@ -964,28 +998,47 @@ window.SR_EXT = (SR) => {
     });
   };
 
-  // Firmen-Ausweiskarten drucken (Scheckkartenformat 85,6 × 54 mm mit Stockroom-Logo + QR-Code)
+  // Firmen-Ausweiskarten drucken (Scheckkartenformat 85,6 × 54 mm)
+  // Layout: oben links Firma/Name + darunter groß Name · oben rechts Stockroom-Logo · darunter QR-Code · unten links Name + Partner-Code
   async function printFirmCards(firms) {
     const valid = firms.filter((f) => (f.cardId || f.portalCode || '').trim());
     if (!valid.length) return toast('Keine Karten-ID zum Drucken vorhanden.', { err: true });
     const codes = valid.map((f) => (f.cardId || f.portalCode).trim());
-    const svgs = await call('qr_svgs', { texts: codes });
+    const [svgs, logoSrc] = await Promise.all([
+      call('qr_svgs', { texts: codes }),
+      loadAssetDataUrl('assets/logo-icon.png'),
+    ]);
+    const wsName = ((state.workspaces || []).find((w) => w.id === state.workspaceId) || {}).name || 'LAGER-AUSWEISKARTE';
     const box = document.createElement('div');
     box.id = 'printCards';
-    box.innerHTML = valid.map((f, i) => `<article class="firm-card">
-      <div class="fc-left">
-        <img class="fc-logo" src="assets/logo-card.png" alt="Stockroom" />
-        <div class="fc-meta">
-          <span class="fc-kicker">LAGER-AUSWEISKARTE</span>
-          <b class="fc-name">${esc(f.name)}</b>
-          <span class="fc-id mono">${esc(codes[i])}</span>
+    box.innerHTML = valid.map((f, i) => {
+      const partnerCode = (f.portalCode || '').trim();
+      const cardId = (f.cardId || '').trim();
+      return `<article class="firm-card">
+        <div class="fc-left">
+          <div class="fc-top-left">
+            <span class="fc-ws">${esc(wsName)}</span>
+            <b class="fc-name">${esc(f.name)}</b>
+          </div>
+          <div class="fc-bottom-left">
+            <span class="fc-sub-name">${esc(f.name)}</span>
+            ${partnerCode ? `<span class="fc-code mono">Partner-Code: <b>${esc(partnerCode)}</b></span>` : ''}
+            ${cardId && cardId !== partnerCode ? `<span class="fc-code mono">Karten-ID: <b>${esc(cardId)}</b></span>` : ''}
+          </div>
         </div>
-      </div>
-      <div class="fc-qr">${svgs[i]}</div>
-    </article>`).join('');
+        <div class="fc-right">
+          <div class="fc-brand">
+            <img class="fc-logo-icon" src="${logoSrc}" alt="Stockroom" />
+            <span class="fc-wordmark">STOCKROOM</span>
+          </div>
+          <div class="fc-qr">${svgs[i]}</div>
+        </div>
+      </article>`;
+    }).join('');
     document.getElementById('printCards')?.remove();
     document.body.appendChild(box);
     document.body.classList.add('printing-cards');
+    await waitPrintImages(box);
     const done = () => {
       box.remove();
       if (!document.getElementById('printCards')) document.body.classList.remove('printing-cards');
