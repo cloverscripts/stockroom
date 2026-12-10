@@ -71,7 +71,7 @@
     upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>',
     printer: '<path d="M6 9V3h12v6"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><path d="M6 14h12v7H6z"/>',
-    qr: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3z"/><path d="M21 14v.01"/><path d="M17 21h4v-4"/>',
+    qr: '<path d="M3 5v14M6.5 5v14M10 5v14M13 5v14M16.5 5v14M19 5v14M21.5 5v14"/>',
   };
   const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ''}</svg>`;
   const hydrateIcons = (root = document) => $$('i[data-icon]', root).forEach((el) => (el.outerHTML = icon(el.dataset.icon)));
@@ -468,7 +468,7 @@
     const out = all.filter((m) => m.out > EPS);
     setHeader(`${plural(all.length, 'Position', 'Positionen')} · ${low.length} brauchen Aufmerksamkeit`,
       `<button class="btn" data-global="importFile"><i data-icon="upload"></i>Excel-Import</button>
-       ${all.length && !api.isPreview ? '<button class="btn" id="matLabels"><i data-icon="printer"></i>QR-Codes auswählen</button>' : ''}
+       ${all.length && !api.isPreview ? '<button class="btn" id="matLabels"><i data-icon="printer"></i>Barcodes auswählen</button>' : ''}
        <button class="btn" data-global="catalog"><i data-icon="book"></i>Katalog</button>
        <button class="btn primary" data-global="newMaterial"><i data-icon="plus"></i>Material anlegen</button>`);
     if (!all.length) {
@@ -1250,7 +1250,7 @@
       body: `<label class="imp-drop" id="impDrop"><input type="file" id="impFile" accept=".xlsx,.xlsm,.xls,.xlsb,.ods,.csv,.txt" />
           <b>Datei wählen oder hierher ziehen</b><div class="muted" style="font-size:13px;margin-top:4px" id="impName">Eine Zeile pro Material, Spaltennamen in der ersten Zeile (z. B. Bezeichnung, Menge, Einheit, Seriennummer).</div></label>
         <div id="impStage"></div>
-        ${!api.isPreview && !asRequest() ? '<label class="check import-labels"><input type="checkbox" name="labels">Nach dem Import QR-Codes für diese Datei auswählen</label>' : ''}`,
+        ${!api.isPreview && !asRequest() ? '<label class="check import-labels"><input type="checkbox" name="labels">Nach dem Import Barcodes für diese Datei auswählen</label>' : ''}`,
       onOpen(form, close) {
         let loadId = 0;
         const stage = $('#impStage', form), drop = $('#impDrop', form);

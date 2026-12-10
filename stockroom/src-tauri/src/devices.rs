@@ -499,23 +499,158 @@ pub fn return_devices(state: State<'_, AppState>, workspace_id: i64, device_ids:
     Ok(ids.len())
 }
 
-/// QR-Codes als SVG (für Etiketten). Inhalt = Geräte-ID, keine Personendaten.
+/// ISO/IEC 15417 Code-128-Muster (0..=105: 6 Breiten = 11 Module, 106 Stop: 7 Breiten = 13 Module).
+const CODE128: [&str; 107] = [
+    "212222", "222122", "222221", "121223", "121322", "131222", "122213", "122312", "132212", "221213",
+    "221312", "231212", "112232", "122132", "122231", "113222", "123122", "123221", "223211", "221132",
+    "221231", "213212", "223112", "312131", "311222", "321122", "321221", "312212", "322112", "322211",
+    "212123", "212321", "232121", "111323", "131123", "131321", "112313", "132113", "132311", "211313",
+    "231113", "231311", "112133", "112331", "132131", "113123", "113321", "133121", "313121", "211331",
+    "231131", "213113", "213311", "213131", "311123", "311321", "331121", "312113", "312311", "332111",
+    "314111", "221411", "431111", "111224", "111422", "121124", "121421", "141122", "141221", "112214",
+    "112412", "122114", "122411", "142112", "142211", "241211", "221114", "413111", "241112", "134111",
+    "111242", "121142", "121241", "114212", "124112", "124211", "411212", "421112", "421211", "212141",
+    "214121", "412121", "111143", "111341", "131141", "114113", "114311", "411113", "411311", "113141",
+    "114131", "311141", "411131", "211412", "211214", "211232", "2331112",
+];
+
+fn normalize_barcode_text(raw: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for ch in raw.trim().chars() {
+        match ch {
+            'Ä' => out.extend_from_slice(b"AE"),
+            'Ö' => out.extend_from_slice(b"OE"),
+            'Ü' => out.extend_from_slice(b"UE"),
+            'ä' => out.extend_from_slice(b"ae"),
+            'ö' => out.extend_from_slice(b"oe"),
+            'ü' => out.extend_from_slice(b"ue"),
+            'ß' => out.extend_from_slice(b"ss"),
+            c if (' '..='~').contains(&c) => out.push(c as u8),
+            _ => {}
+        }
+    }
+    if out.is_empty() {
+        return invalid(format!("„{raw}“ enthält keine gültigen Zeichen für einen Barcode."));
+    }
+    if out.len() > 80 {
+        return invalid(format!("„{raw}“ ist zu lang für einen Barcode (max. 80 Zeichen)."));
+    }
+    Ok(out)
+}
+
+fn encode_code128(data: &[u8]) -> Vec<usize> {
+    let run_digits = |pos: usize| data[pos..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let mut codes: Vec<usize> = Vec::with_capacity(data.len() + 4);
+    let mut i = 0;
+    let first_digits = run_digits(0);
+    let mut in_c = first_digits >= 4 || (first_digits == data.len() && first_digits >= 2 && first_digits % 2 == 0);
+    codes.push(if in_c { 105 } else { 104 });
+
+    while i < data.len() {
+        if in_c {
+            if run_digits(i) >= 2 {
+                let v = ((data[i] - b'0') as usize) * 10 + ((data[i + 1] - b'0') as usize);
+                codes.push(v);
+                i += 2;
+            } else {
+                codes.push(100); // Wechsel zu Code B
+                in_c = false;
+            }
+        } else {
+            let d = run_digits(i);
+            if d >= 4 && d % 2 == 0 {
+                codes.push(99); // Wechsel zu Code C
+                in_c = true;
+            } else if d >= 5 && d % 2 == 1 {
+                codes.push((data[i] - 32) as usize);
+                i += 1;
+                codes.push(99);
+                in_c = true;
+            } else {
+                codes.push((data[i] - 32) as usize);
+                i += 1;
+            }
+        }
+    }
+
+    let checksum: usize = (codes[0] + codes.iter().enumerate().skip(1).map(|(pos, &v)| pos * v).sum::<usize>()) % 103;
+    codes.push(checksum);
+    codes.push(106); // Stop
+    codes
+}
+
+fn render_code128_svg(raw: &str) -> Result<String> {
+    let data = normalize_barcode_text(raw)?;
+    let codes = encode_code128(&data);
+    let quiet: usize = 10;
+    let height: usize = 48;
+    let mut x = quiet;
+    let mut rects = String::with_capacity(codes.len() * 64);
+    for &c in &codes {
+        let mut bar = true;
+        for ch in CODE128[c].bytes() {
+            let w = (ch - b'0') as usize;
+            if bar {
+                rects.push_str(&format!("<rect x=\"{x}\" y=\"0\" width=\"{w}\" height=\"{height}\"/>"));
+            }
+            x += w;
+            bar = !bar;
+        }
+    }
+    let total_w = x + quiet;
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {total_w} {height}\" preserveAspectRatio=\"none\" shape-rendering=\"crispEdges\" role=\"img\"><rect width=\"{total_w}\" height=\"{height}\" fill=\"#fff\"/><g fill=\"#000\">{rects}</g></svg>"
+    ))
+}
+
+/// Barcodes (Code 128) als SVG (für Etiketten, Firmenkarten und Abholcodes).
 #[tauri::command(async)]
 pub fn qr_svgs(state: State<'_, AppState>, texts: Vec<String>) -> Result<Vec<String>> {
     crate::auth::session(&state)?;
     if texts.len() > 5_000 {
         return invalid("Zu viele Etiketten auf einmal (höchstens 5000).");
     }
-    texts
-        .iter()
-        .map(|t| {
-            let code = qrcode::QrCode::with_error_correction_level(t.trim().as_bytes(), qrcode::EcLevel::M)
-                .map_err(|_| AppError::Invalid(format!("„{t}“ ist zu lang für einen QR-Code.")))?;
-            Ok(code
-                .render::<qrcode::render::svg::Color>()
-                .quiet_zone(true)
-                .min_dimensions(120, 120)
-                .build())
-        })
-        .collect()
+    texts.iter().map(|t| render_code128_svg(t)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn code128_table_is_valid_iso15417() {
+        let mut seen = HashSet::new();
+        for (i, pat) in CODE128.iter().enumerate() {
+            assert!(seen.insert(*pat), "duplicate pattern at {i}: {pat}");
+            let digits: Vec<usize> = pat.bytes().map(|b| (b - b'0') as usize).collect();
+            assert!(digits.iter().all(|&d| (1..=4).contains(&d)), "invalid width at {i}");
+            if i < 106 {
+                assert_eq!(digits.len(), 6, "len at {i}");
+                let bars = digits[0] + digits[2] + digits[4];
+                let spaces = digits[1] + digits[3] + digits[5];
+                assert_eq!(bars + spaces, 11, "sum at {i}");
+                assert_eq!(bars % 2, 0, "even bar parity at {i}");
+                assert_eq!(spaces % 2, 1, "odd space parity at {i}");
+            } else {
+                assert_eq!(digits.len(), 7);
+                assert_eq!(digits.iter().sum::<usize>(), 13);
+            }
+        }
+    }
+
+    #[test]
+    fn code128_encodes_and_renders_svg() {
+        let c = encode_code128(b"BST-001");
+        assert_eq!(c[0], 104); // Start B
+        assert_eq!(*c.last().unwrap(), 106); // Stop
+        let svg = render_code128_svg("BST-001").unwrap();
+        assert!(svg.starts_with("<svg "));
+        assert!(svg.contains("viewBox=\"0 0 132 48\""));
+        assert!(svg.contains("shape-rendering=\"crispEdges\""));
+
+        let c_num = encode_code128(b"12345678");
+        assert_eq!(c_num[0], 105); // Start C
+        assert_eq!(c_num[1..5], [12, 34, 56, 78]);
+    }
 }

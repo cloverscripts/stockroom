@@ -732,48 +732,51 @@ body.remote #backupBtn, body.remote .admin-only, body.remote #wsNew, body.remote
   html:has(body.printing-labels), body.printing-labels,
   html:has(body.printing-cards), body.printing-cards { height: auto; overflow: visible; }
   body.printing-labels > *:not(#printLabels) { display: none !important; }
-  body.printing-labels { page: stockroom-labels; background: #fff !important; color-scheme: light; }
-  body.printing-labels #printLabels { display: grid; grid-template-columns: repeat(4, 46mm); gap: 2mm; }
-  #printLabels .label { box-sizing: border-box; height: 20mm; display: flex; gap: 1mm; align-items: center; border: 0.2mm solid #999;
-    padding: 1mm; break-inside: avoid; overflow: hidden; color: #000; background: #fff; font: 7pt/1.12 Arial, sans-serif; }
-  #printLabels .label svg { width: 17mm; height: 17mm; flex: none; }
-  #printLabels .lt { min-width: 0; display: flex; flex-direction: column; gap: .4mm; overflow-wrap: anywhere; }
-  #printLabels .lt-head { display: flex; align-items: center; gap: 1mm; }
-  #printLabels .label-logo { width: 3.6mm; height: 3.6mm; border-radius: 0.8mm; flex: none; object-fit: contain; }
-  #printLabels .lt b, #printLabels .lt span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
-  #printLabels .lt b { font-size: 8pt; -webkit-line-clamp: 2; }
+  body.printing-labels { page: stockroom-labels; background: #fff !important; color-scheme: light; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body.printing-labels #printLabels { display: grid; grid-template-columns: repeat(3, 62mm); gap: 3mm; }
+  #printLabels .label { box-sizing: border-box; height: 25mm; display: flex; flex-direction: column; justify-content: space-between; gap: 0.8mm; border: 0.2mm solid #999;
+    padding: 1.5mm 2mm; break-inside: avoid; overflow: hidden; color: #000; background: #fff; font: 7pt/1.12 Arial, sans-serif; }
+  #printLabels .lt-head { display: flex; align-items: center; gap: 1.2mm; min-width: 0; }
+  #printLabels .label-logo { width: 3.8mm; height: 3.8mm; border-radius: 0.8mm; flex: none; object-fit: contain; }
+  #printLabels .lt { min-width: 0; display: flex; align-items: baseline; gap: 1.5mm; overflow: hidden; white-space: nowrap; }
+  #printLabels .lt b { font-size: 7.5pt; overflow: hidden; text-overflow: ellipsis; }
+  #printLabels .lt span { font-size: 6.5pt; color: #444; overflow: hidden; text-overflow: ellipsis; }
+  #printLabels .label-bc { width: 100%; height: 12.5mm; flex: none; }
+  #printLabels .label-bc svg { width: 100%; height: 100%; display: block; }
+  #printLabels .label-code { font: 600 6.5pt/1 "Cascadia Mono", monospace; text-align: center; letter-spacing: .06em; color: #111; }
 
   /* Firmen-Ausweiskarten (85,6 × 54 mm, 2 pro Reihe auf A4) */
   body.printing-cards > *:not(#printCards) { display: none !important; }
   body.printing-cards { page: stockroom-cards; background: #fff !important; color-scheme: light; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body.printing-cards #printCards { display: grid; grid-template-columns: repeat(2, 85.6mm); gap: 8mm; }
-  #printCards .firm-card { box-sizing: border-box; width: 85.6mm; height: 54mm; padding: 4.5mm 5mm; border: 0.35mm solid #0a0a0a;
+  #printCards .firm-card { box-sizing: border-box; width: 85.6mm; height: 54mm; padding: 4.5mm 4.5mm; border: 0.35mm solid #0a0a0a;
     border-radius: 3.2mm; background: #fff; color: #0a0a0a; display: flex; align-items: stretch; justify-content: space-between;
-    gap: 4mm; break-inside: avoid; font-family: "Montserrat", Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    gap: 3.5mm; break-inside: avoid; font-family: "Montserrat", Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   #printCards .fc-left { display: flex; flex-direction: column; justify-content: space-between; min-width: 0; flex: 1; }
   #printCards .fc-top-left { display: flex; flex-direction: column; gap: 1.2mm; }
-  #printCards .fc-ws { font: 600 7pt/1.2 "Cascadia Mono", monospace; letter-spacing: .08em; text-transform: uppercase; color: #555; overflow-wrap: anywhere; }
-  #printCards .fc-name { font: 800 14.5pt/1.12 "Montserrat", Arial, sans-serif; letter-spacing: -.015em; color: #0a0a0a; overflow-wrap: anywhere; }
+  #printCards .fc-ws { font: 600 6.8pt/1.2 "Cascadia Mono", monospace; letter-spacing: .08em; text-transform: uppercase; color: #555; overflow-wrap: anywhere; }
+  #printCards .fc-name { font: 800 14pt/1.12 "Montserrat", Arial, sans-serif; letter-spacing: -.015em; color: #0a0a0a; overflow-wrap: anywhere; }
   #printCards .fc-bottom-left { display: flex; flex-direction: column; gap: 0.9mm; border-top: 0.2mm solid #dcdcdc; padding-top: 2mm; }
-  #printCards .fc-sub-name { font: 700 8.5pt/1.2 "Montserrat", Arial, sans-serif; color: #0a0a0a; overflow-wrap: anywhere; }
-  #printCards .fc-code { font: 500 7pt/1.25 "Cascadia Mono", monospace; color: #333; overflow-wrap: anywhere; }
+  #printCards .fc-sub-name { font: 700 8pt/1.2 "Montserrat", Arial, sans-serif; color: #0a0a0a; overflow-wrap: anywhere; }
+  #printCards .fc-code { font: 500 6.6pt/1.25 "Cascadia Mono", monospace; color: #333; overflow-wrap: anywhere; }
   #printCards .fc-code b { font-weight: 700; color: #0a0a0a; }
-  #printCards .fc-right { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; flex: none; width: 32mm; }
+  #printCards .fc-right { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; flex: none; width: 43mm; }
   #printCards .fc-brand { display: flex; align-items: center; gap: 1.6mm; justify-content: flex-end; }
   #printCards .fc-logo-icon { width: 7.5mm; height: 7.5mm; border-radius: 1.6mm; display: block; object-fit: contain; flex: none; }
   #printCards .fc-wordmark { font: 700 6.8pt/1 "Cascadia Mono", monospace; letter-spacing: .12em; color: #0a0a0a; }
-  #printCards .fc-qr { width: 31mm; height: 31mm; flex: none; padding: 1.2mm; border: 0.25mm solid #d8d8d8; border-radius: 1.8mm; background: #fff; box-sizing: border-box; }
-  #printCards .fc-qr svg { width: 100%; height: 100%; display: block; }
+  #printCards .fc-barcode { width: 43mm; flex: none; padding: 1.8mm 1.5mm 1.2mm; border: 0.25mm solid #d8d8d8; border-radius: 1.8mm; background: #fff; box-sizing: border-box; display: flex; flex-direction: column; gap: 1mm; }
+  #printCards .fc-barcode svg { width: 100%; height: 15.5mm; display: block; }
+  #printCards .fc-barcode-txt { font: 600 6.5pt/1 "Cascadia Mono", monospace; text-align: center; letter-spacing: .08em; color: #111; }
 }
 
-/* Übergabe, Belege, Abhol-QR */
+/* Übergabe, Belege, Abhol-Barcode */
 .hand-list td, .hand-list th { font-size: 14px; }
 .sig-big { display: block; max-width: 100%; background: #fff; border: 1px solid var(--line); border-radius: 8px; margin-top: 8px; }
 .beleg { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; margin-bottom: 10px; }
 .beleg-lines { margin: 8px 0 0; padding-left: 18px; font-size: 13.5px; }
 .pickup { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
-.pickup-qr { width: 200px; height: 200px; background: #fff; padding: 8px; border-radius: 10px; flex: none; }
-.pickup-qr svg { width: 100%; height: 100%; display: block; }
+.pickup-barcode { width: 280px; background: #fff; padding: 12px 14px 8px; border-radius: 10px; border: 1px solid var(--line); flex: none; display: flex; flex-direction: column; gap: 6px; color: #0a0a0a; text-align: center; font-size: 12px; letter-spacing: .08em; }
+.pickup-barcode svg { width: 100%; height: 74px; display: block; }
 .pickup-logo { height: 42px; width: auto; display: block; margin-bottom: 8px; object-fit: contain; }
 :root[data-theme="dark"] .pickup-logo { filter: invert(1); }
 

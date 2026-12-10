@@ -40,7 +40,7 @@ window.SR_EXT = (SR) => {
     const write = SR.canWrite() && !SR.asRequest();
     SR.setHeader(`${list.length} Geräte · ${types.length} Arten · ${list.filter((d) => d.status === 'out').length} ausgegeben`,
       `${write ? `<button class="btn" id="devImport"><i data-icon="upload"></i>Geräteliste importieren</button>` : ''}
-       <button class="btn" id="devLabels" ${list.length ? '' : 'disabled'}><i data-icon="printer"></i>QR-Codes auswählen</button>
+       <button class="btn" id="devLabels" ${list.length ? '' : 'disabled'}><i data-icon="printer"></i>Barcodes auswählen</button>
        ${write ? `<button class="btn primary" id="devNew"><i data-icon="plus"></i>Gerät anlegen</button>` : ''}`);
     if (!list.length) {
       view().innerHTML = `<div class="panel empty" data-reveal><div class="big">00</div><h3>Noch keine Einzelgeräte</h3>
@@ -138,7 +138,7 @@ window.SR_EXT = (SR) => {
     const mats = await call('list_materials');
     SR.modal({
       title: d ? `Gerät ${d.code}` : 'Gerät anlegen', direct: true,
-      body: `<div class="grid2">${fld('dv-code', 'code', 'Geräte-ID (= QR-Inhalt)', d && d.code, 'required placeholder="z. B. ZIR 29"')}
+      body: `<div class="grid2">${fld('dv-code', 'code', 'Geräte-ID (= Barcode-Inhalt)', d && d.code, 'required placeholder="z. B. ZIR 29"')}
         ${fld('dv-type', 'materialName', 'Art / Bezeichnung', d && d.materialName, 'required list="dv-types" placeholder="z. B. ZIR-Receiver"')}</div>
         <datalist id="dv-types">${mats.map((m) => `<option value="${esc(m.name)}">`).join('')}</datalist>
         <div class="grid2">${fld('dv-sn', 'serial', 'Seriennummer', d && d.serial)}${fld('dv-model', 'model', 'Modell', d && d.model)}</div>
@@ -203,7 +203,7 @@ window.SR_EXT = (SR) => {
     const pageSize = 100;
     let hits = labels.map((_, i) => i), page = 0, busy = false;
     const dialog = SR.modal({
-      title: 'QR-Codes auswählen', subtitle: 'Etikettengröße 46 × 20 mm · 4 pro Reihe auf A4', direct: true, submit: 'Auswahl drucken',
+      title: 'Barcodes auswählen', subtitle: 'Etikettengröße 62 × 25 mm · 3 pro Reihe auf A4 (Code 128)', direct: true, submit: 'Auswahl drucken',
       body: `<fieldset class="label-picker">
         <div class="search">${icon('search')}<input type="search" id="labelSearch" aria-label="Etiketten suchen" placeholder="Material, Geräte-ID oder Seriennummer suchen"></div>
         <div class="label-tools"><button type="button" class="btn sm" id="labelsAll">Alle auswählen</button>
@@ -308,8 +308,10 @@ window.SR_EXT = (SR) => {
       const batch = labels.slice(i, i + 100);
       const svgs = await call('qr_svgs', { texts: batch.map((l) => l.code) });
       if (!isOpen()) return;
-      box.insertAdjacentHTML('beforeend', batch.map((l, j) => `<div class="label">${svgs[j]}<div class="lt"><div class="lt-head"><img class="label-logo" src="${logoSrc}" alt=""><b>${esc(l.title)}</b></div>
-        ${l.detail ? `<span>${esc(l.detail)}</span>` : ''}${l.serial ? `<span>SN ${esc(l.serial)}</span>` : ''}</div></div>`).join(''));
+      box.insertAdjacentHTML('beforeend', batch.map((l, j) => {
+        const sub = [l.detail, l.serial && `SN ${l.serial}`].filter(Boolean).join(' · ');
+        return `<div class="label"><div class="lt-head"><img class="label-logo" src="${logoSrc}" alt=""><div class="lt"><b>${esc(l.title)}</b>${sub ? `<span>${esc(sub)}</span>` : ''}</div></div><div class="label-bc">${svgs[j]}</div><div class="label-code mono">${esc(l.code)}</div></div>`;
+      }).join(''));
       progress(i + batch.length, labels.length);
     }
     document.getElementById('printLabels')?.remove();
@@ -327,7 +329,7 @@ window.SR_EXT = (SR) => {
 
   // ───────────── Geräteliste importieren (eine Zeile = ein Gerät) ─────────────
   const FIELDS = [
-    ['code', 'Geräte-ID', [/ger(ä|ae)te.?id/i, /inventar.?n/i, /^id$/i, /qr/i]],
+    ['code', 'Geräte-ID', [/ger(ä|ae)te.?id/i, /inventar.?n/i, /^id$/i, /barcode/i, /qr/i]],
     ['materialName', 'Art / Bezeichnung', [/bezeichnung/i, /^art$/i, /typ/i, /material/i]],
     ['serial', 'Seriennummer', [/serien/i, /^sn$/i]],
     ['model', 'Modell', [/modell/i]],
@@ -476,9 +478,9 @@ window.SR_EXT = (SR) => {
   };
   async function renderLager(gate) {
     if (!SR.canWrite()) {
-      SR.setHeader('Ausgabe und Rücknahme per QR-Code', '');
+      SR.setHeader('Ausgabe und Rücknahme per Barcode', '');
       if (!(await gate())) return false;
-      view().innerHTML = `<div class="panel empty" data-reveal><div class="big">QR</div><h3>Nur mit Schreibrecht</h3>
+      view().innerHTML = `<div class="panel empty" data-reveal><div class="big">|||</div><h3>Nur mit Schreibrecht</h3>
         <p>Ausgabe und Rücknahme per Scan gehen nur mit Schreibrecht. Anfragen können unter „Anforderungen“ erfasst werden.</p></div>`;
       return;
     }
@@ -783,7 +785,7 @@ window.SR_EXT = (SR) => {
           </div>
           <section class="scan-entry">
             <label class="scan-label" for="kkMatIn">Materialien & Geräte scannen</label>
-            <label class="scan-field" for="kkMatIn">${icon('qr')}<input id="kkMatIn" autocomplete="off" spellcheck="false" placeholder="Material- oder Geräte-QR-Code scannen …" /><kbd>Enter ↵</kbd></label>
+            <label class="scan-field" for="kkMatIn">${icon('qr')}<input id="kkMatIn" autocomplete="off" spellcheck="false" placeholder="Material- oder Geräte-Barcode scannen …" /><kbd>Enter ↵</kbd></label>
             <p class="scan-hint">Scannen Sie nacheinander alle Geräte oder Materialien, die Sie mitnehmen möchten.</p>
           </section>
           <div id="kkScanMsg" class="scan-msg" role="status" aria-live="polite"></div>
@@ -953,7 +955,7 @@ window.SR_EXT = (SR) => {
           <button class="btn sm primary" data-anf="issue" data-id="${r.id}">${icon('qr', 'sm')}Ausgeben</button>` : ''}</div>` : ''}
       </article>`).join('')}</div>`
       : `<div class="panel empty" data-reveal><div class="big">00</div><h3>${as.f === 'open' ? 'Keine offenen Vorgänge' : 'Nichts gefunden'}</h3>
-          <p>Partnerfirmen fragen über ihren Link an und bekommen eine Vorgangsnummer mit Abhol-QR-Code. Das Lager scannt den Code, dann die Geräte, und lässt die Übergabe unterschreiben.</p></div>`}`;
+          <p>Partnerfirmen fragen über ihren Link an und bekommen eine Vorgangsnummer mit Abhol-Barcode. Das Lager scannt den Code, dann die Geräte, und lässt die Übergabe unterschreiben.</p></div>`}`;
     $('#anfSeg').onclick = (e) => { const b = e.target.closest('button'); if (b) { as.f = b.dataset.f; SR.refresh(); } };
     $('#anfNew').onclick = () => G.requestForm().catch(SR.fail);
     const fb = $('#anfFirms'); if (fb) fb.onclick = () => G.firmsPanel().catch(SR.fail);
@@ -1031,7 +1033,7 @@ window.SR_EXT = (SR) => {
             <img class="fc-logo-icon" src="${logoSrc}" alt="Stockroom" />
             <span class="fc-wordmark">STOCKROOM</span>
           </div>
-          <div class="fc-qr">${svgs[i]}</div>
+          <div class="fc-barcode">${svgs[i]}<span class="fc-barcode-txt mono">${esc(codes[i])}</span></div>
         </div>
       </article>`;
     }).join('');
@@ -1134,9 +1136,9 @@ window.SR_EXT = (SR) => {
     const [svg] = await call('qr_svgs', { texts: [res.pickupCode] });
     SR.modal({
       title: 'Anfrage angekommen', direct: true, submit: 'Fertig',
-      body: `<div class="pickup"><div class="pickup-qr">${svg}</div><div class="pickup-info"><img class="pickup-logo" src="assets/logo-card.png" alt="Stockroom"><p>Firma <b>${esc(firm)}</b></p>
+      body: `<div class="pickup"><div class="pickup-barcode">${svg}<span class="mono">${esc(res.pickupCode)}</span></div><div class="pickup-info"><img class="pickup-logo" src="assets/logo-card.png" alt="Stockroom"><p>Firma <b>${esc(firm)}</b></p>
         <p>Vorgangsnummer<br><b class="mono big-num">${esc(res.number)}</b></p><p>Abholcode<br><b class="mono">${esc(res.pickupCode)}</b></p>
-        <p class="cell-s">Diesen QR-Code bei der Abholung im Lager zeigen (Foto genügt).</p></div></div>`,
+        <p class="cell-s">Diesen Barcode bei der Abholung im Lager zeigen (Foto genügt).</p></div></div>`,
     });
   };
 
