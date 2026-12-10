@@ -119,8 +119,17 @@
     const pubUser = (u) => ({ id: u.id, username: u.username, displayName: u.displayName, role: u.role, active: u.active, workspaceIds: u.workspaceIds || [], lastLogin: u.lastLogin || null, createdAt: u.createdAt });
     const needAdmin = () => { if (!session || session.role !== 'admin') fail('Nur Administratoren dürfen das.'); };
     const handlers = {
-      auth_status: () => ({ needsSetup: !(db.users || []).length, hasCompanies: db.workspaces.length > 0, companyNames: db.workspaces.map((w) => w.name), user: session ? pubUser(db.users.find((u) => u.id === session.id)) : null }),
-      setup_admin({ company, displayName, username, password }) {
+      auth_status() {
+        const users = db.users || [];
+        let u = session ? users.find((x) => x.id === session.id) : null;
+        if (!u && db.rememberUserId != null) {
+          const rem = users.find((x) => x.id === db.rememberUserId && x.active);
+          if (rem) { session = { id: rem.id, role: rem.role }; u = rem; }
+          else db.rememberUserId = null;
+        }
+        return { needsSetup: !users.length, hasCompanies: db.workspaces.length > 0, companyNames: db.workspaces.map((w) => w.name), user: u ? pubUser(u) : null };
+      },
+      setup_admin({ company, displayName, username, password, remember }) {
         db.users = db.users || [];
         if (db.users.length) fail('Die Einrichtung wurde bereits abgeschlossen. Bitte anmelden.');
         if (!/^[a-z0-9._-]{3,32}$/i.test((username || '').trim())) fail('Benutzername: 3–32 Zeichen, nur Buchstaben, Zahlen, Punkt, Unter- oder Bindestrich.');
@@ -128,15 +137,15 @@
         if ((password || '').length < 8) fail('Das Passwort muss mindestens 8 Zeichen lang sein.');
         if (company && company.trim() && !db.workspaces.some((w) => w.name.toLowerCase() === company.trim().toLowerCase())) db.workspaces.push({ id: ++db.seq, name: company.trim() });
         const u = { id: ++db.seq, username: username.trim().toLowerCase(), displayName: displayName.trim(), role: 'admin', active: true, password, workspaceIds: [], lastLogin: now(), createdAt: now() };
-        db.users.push(u); session = { id: u.id, role: 'admin' }; return pubUser(u);
+        db.users.push(u); session = { id: u.id, role: 'admin' }; db.rememberUserId = (remember ?? true) ? u.id : null; return pubUser(u);
       },
-      login({ username, password }) {
+      login({ username, password, remember }) {
         const u = (db.users || []).find((x) => x.username === (username || '').trim().toLowerCase());
         if (!u || u.password !== password) fail('Benutzername oder Passwort ist falsch.');
         if (!u.active) fail('Dieses Konto ist deaktiviert. Bitte an einen Administrator wenden.');
-        u.lastLogin = now(); session = { id: u.id, role: u.role }; return pubUser(u);
+        u.lastLogin = now(); session = { id: u.id, role: u.role }; db.rememberUserId = remember === true ? u.id : null; return pubUser(u);
       },
-      logout() { session = null; },
+      logout() { session = null; db.rememberUserId = null; },
       list_users() { needAdmin(); return db.users.map(pubUser); },
       save_user({ input }) {
         needAdmin();
