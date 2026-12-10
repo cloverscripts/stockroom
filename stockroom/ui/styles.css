@@ -77,6 +77,9 @@ svg.i.sm { width: 15px; height: 15px; }
 .app { display: grid; grid-template-columns: 252px 1fr; height: 100vh; }
 .sidebar { display: flex; flex-direction: column; padding: 22px 16px 16px; border-right: 1px solid var(--line); background: var(--paper); }
 .brand { display: flex; align-items: center; gap: 10px; padding: 2px 6px 22px; }
+.brand-logo { width: 26px; height: 26px; border-radius: 6px; object-fit: contain; flex: none; display: block; }
+:root[data-theme="dark"] .brand-logo { box-shadow: 0 0 0 1px var(--line-2); }
+.splash-logo { width: 56px; height: 56px; border-radius: 13px; display: block; margin: 0 auto 12px; }
 .mark { width: 22px; height: 22px; display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
 .mark i { background: var(--ink); border-radius: 1px; }
 .mark i:first-child { grid-column: 1 / 3; width: 50%; justify-self: center; }
@@ -721,11 +724,13 @@ body.remote #backupBtn, body.remote .admin-only, body.remote #wsNew, body.remote
 .label-option span { min-width: 0; overflow-wrap: anywhere; }
 .label-option b, .label-option small { display: block; }
 .label-option small { color: var(--muted); }
-#printLabels { display: none; }
+#printLabels, #printCards { display: none; }
 @media print {
   @page { margin: 8mm; }
   @page stockroom-labels { size: A4 portrait; margin: 8mm; }
-  html:has(body.printing-labels), body.printing-labels { height: auto; overflow: visible; }
+  @page stockroom-cards { size: A4 portrait; margin: 12mm; }
+  html:has(body.printing-labels), body.printing-labels,
+  html:has(body.printing-cards), body.printing-cards { height: auto; overflow: visible; }
   body.printing-labels > *:not(#printLabels) { display: none !important; }
   body.printing-labels { page: stockroom-labels; background: #fff !important; color-scheme: light; }
   body.printing-labels #printLabels { display: grid; grid-template-columns: repeat(4, 46mm); gap: 2mm; }
@@ -733,8 +738,26 @@ body.remote #backupBtn, body.remote .admin-only, body.remote #wsNew, body.remote
     padding: 1mm; break-inside: avoid; overflow: hidden; color: #000; background: #fff; font: 7pt/1.12 Arial, sans-serif; }
   #printLabels .label svg { width: 17mm; height: 17mm; flex: none; }
   #printLabels .lt { min-width: 0; display: flex; flex-direction: column; gap: .4mm; overflow-wrap: anywhere; }
+  #printLabels .lt-head { display: flex; align-items: center; gap: 1mm; }
+  #printLabels .label-logo { width: 3.6mm; height: 3.6mm; border-radius: 0.8mm; flex: none; object-fit: contain; }
   #printLabels .lt b, #printLabels .lt span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
   #printLabels .lt b { font-size: 8pt; -webkit-line-clamp: 2; }
+
+  /* Firmen-Ausweiskarten (85,6 × 54 mm, 2 pro Reihe auf A4) */
+  body.printing-cards > *:not(#printCards) { display: none !important; }
+  body.printing-cards { page: stockroom-cards; background: #fff !important; color-scheme: light; }
+  body.printing-cards #printCards { display: grid; grid-template-columns: repeat(2, 85.6mm); gap: 8mm; }
+  #printCards .firm-card { box-sizing: border-box; width: 85.6mm; height: 54mm; padding: 5mm 5.5mm; border: 0.35mm solid #0a0a0a;
+    border-radius: 3.2mm; background: #fff; color: #0a0a0a; display: flex; align-items: center; justify-content: space-between;
+    gap: 4mm; break-inside: avoid; font-family: "Montserrat", Arial, sans-serif; }
+  #printCards .fc-left { display: flex; flex-direction: column; justify-content: space-between; height: 100%; min-width: 0; flex: 1; }
+  #printCards .fc-logo { width: 19mm; height: auto; display: block; object-fit: contain; }
+  #printCards .fc-meta { display: flex; flex-direction: column; gap: 1mm; }
+  #printCards .fc-kicker { font: 600 6pt/1.2 "Cascadia Mono", monospace; letter-spacing: .12em; color: #555; }
+  #printCards .fc-name { font: 800 13pt/1.15 "Montserrat", Arial, sans-serif; letter-spacing: -.01em; overflow-wrap: anywhere; }
+  #printCards .fc-id { font: 600 8.5pt/1.2 "Cascadia Mono", monospace; color: #333; }
+  #printCards .fc-qr { width: 34mm; height: 34mm; flex: none; padding: 1.5mm; border: 0.25mm solid #d8d8d8; border-radius: 2mm; background: #fff; }
+  #printCards .fc-qr svg { width: 100%; height: 100%; display: block; }
 }
 
 /* Übergabe, Belege, Abhol-QR */
@@ -745,6 +768,31 @@ body.remote #backupBtn, body.remote .admin-only, body.remote #wsNew, body.remote
 .pickup { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
 .pickup-qr { width: 200px; height: 200px; background: #fff; padding: 8px; border-radius: 10px; flex: none; }
 .pickup-qr svg { width: 100%; height: 100%; display: block; }
+.pickup-logo { height: 42px; width: auto; display: block; margin-bottom: 8px; object-fit: contain; }
+:root[data-theme="dark"] .pickup-logo { filter: invert(1); }
+
+/* ───────────── Karten-Kiosk (Selbstbedienungs-Ausgabe) ───────────── */
+.kiosk { position: fixed; inset: 0; z-index: 45; background: var(--paper); display: flex; flex-direction: column; overflow: hidden; }
+.kiosk-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
+.kiosk-brand { display: flex; align-items: center; gap: 10px; }
+.kiosk-steps { list-style: none; display: flex; gap: 8px; margin: 0; padding: 0; flex-wrap: wrap; }
+.kiosk-steps li { font: 600 12.5px/1 var(--mono); padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
+.kiosk-steps li.on { background: var(--ink); color: var(--inv); border-color: var(--ink); }
+.kiosk-steps li.done { border-color: var(--ink); color: var(--ink); }
+.kiosk-main { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; padding: 28px 20px; }
+.kiosk-card-box { width: min(560px, 100%); padding: 40px 36px; text-align: center; display: grid; justify-items: center; gap: 14px; border-radius: 16px; }
+.kiosk-hero-logo { width: 104px; height: auto; display: block; margin-bottom: 4px; object-fit: contain; }
+:root[data-theme="dark"] .kiosk-hero-logo { filter: invert(1); }
+.kiosk-scan-field { width: 100%; margin-top: 6px; }
+.kiosk-panel { width: min(640px, 100%); padding: 28px 30px; display: grid; gap: 18px; border-radius: 16px; }
+.kiosk-sign-panel { width: min(760px, 100%); }
+.kiosk-firm-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.kiosk-firm-banner h2 { font-size: 24px; margin-top: 2px; }
+.kiosk-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px; flex-wrap: wrap; }
+.kiosk-scan-wrap { width: min(920px, 100%); display: grid; gap: 16px; align-self: flex-start; }
+.kiosk-summary-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 20px; border-radius: 12px; flex-wrap: wrap; }
+.kiosk-done .kiosk-check { width: 64px; height: 64px; border-radius: 50%; background: #16794a; color: #fff; font: 700 32px/64px var(--font); text-align: center; }
+.kiosk-done .btn { margin-top: 8px; }
 .big-num { font-size: 22px; }
 .radio-row b { flex-basis: 100%; font-size: 13px; }
 .pickup .cell-s { white-space: normal; overflow: visible; }

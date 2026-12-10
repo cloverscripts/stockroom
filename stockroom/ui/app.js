@@ -1647,7 +1647,7 @@
       el.className = 'auth';
       el.innerHTML = `
         <section class="auth-brand">
-          <div class="brand"><div class="mark" aria-hidden="true"><i></i><i></i><i></i></div><span class="wordmark">STOCKROOM</span></div>
+          <div class="brand"><img class="brand-logo" src="assets/logo-icon.png" alt="" aria-hidden="true" /><span class="wordmark">STOCKROOM</span></div>
           <div class="auth-hero"><h1 class="auth-title">${setup ? 'Willkommen.' : 'Willkommen<br>zurück.'}</h1>
             <p>${setup ? 'Richten Sie Stockroom in einer Minute ein: Firma anlegen, Administrator-Konto erstellen, loslegen.' : 'Material, Mitarbeiter und Ausgaben Ihrer Firmen. Melden Sie sich mit Ihrem Konto an.'}</p></div>
           <div class="kicker">Daten bleiben auf diesem PC · Passwörter nur als Argon2-Hash gespeichert</div>
@@ -1730,7 +1730,7 @@
       el.className = 'auth';
       el.innerHTML = `
         <section class="auth-brand">
-          <div class="brand"><div class="mark" aria-hidden="true"><i></i><i></i><i></i></div><span class="wordmark">STOCKROOM</span></div>
+          <div class="brand"><img class="brand-logo" src="assets/logo-icon.png" alt="" aria-hidden="true" /><span class="wordmark">STOCKROOM</span></div>
           <div class="auth-hero"><h1 class="auth-title">Beitreten.</h1>
             <p>Verbinden Sie diesen PC mit dem Admin-PC Ihrer Firma. Den Einladungscode findet ein Administrator unter „Benutzer → Netzwerk-Freigabe“.</p></div>
           <div class="kicker">Beide PCs müssen im selben Netzwerk sein</div>

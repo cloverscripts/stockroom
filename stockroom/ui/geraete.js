@@ -275,7 +275,7 @@ window.SR_EXT = (SR) => {
       const batch = labels.slice(i, i + 100);
       const svgs = await call('qr_svgs', { texts: batch.map((l) => l.code) });
       if (!isOpen()) return;
-      box.insertAdjacentHTML('beforeend', batch.map((l, j) => `<div class="label">${svgs[j]}<div class="lt"><b>${esc(l.title)}</b>
+      box.insertAdjacentHTML('beforeend', batch.map((l, j) => `<div class="label">${svgs[j]}<div class="lt"><div class="lt-head"><img class="label-logo" src="assets/logo-icon.png" alt=""><b>${esc(l.title)}</b></div>
         ${l.detail ? `<span>${esc(l.detail)}</span>` : ''}${l.serial ? `<span>SN ${esc(l.serial)}</span>` : ''}</div></div>`).join(''));
       progress(i + batch.length, labels.length);
     }
@@ -441,20 +441,20 @@ window.SR_EXT = (SR) => {
       <div class="req-want" id="lsWant">${wantHtml(r)}</div>${r.note ? `<div class="cell-s">„${esc(r.note)}“</div>` : ''}</div>`;
   };
   async function renderLager(gate) {
-    if (!SR.canWrite() || SR.asRequest()) {
+    if (!SR.canWrite()) {
       SR.setHeader('Ausgabe und Rücknahme per QR-Code', '');
       if (!(await gate())) return false;
-      view().innerHTML = `<div class="panel empty" data-reveal><div class="big">QR</div><h3>Nur am Lager-PC</h3>
-        <p>Ausgabe und Rücknahme per Scan gehen nur am Lager-PC mit Schreibrecht. Anfragen können unter „Anforderungen“ erfasst werden.</p></div>`;
+      view().innerHTML = `<div class="panel empty" data-reveal><div class="big">QR</div><h3>Nur mit Schreibrecht</h3>
+        <p>Ausgabe und Rücknahme per Scan gehen nur mit Schreibrecht. Anfragen können unter „Anforderungen“ erfasst werden.</p></div>`;
       return;
     }
     const [workers, firms, mats] = await Promise.all([SR.loadWorkers(), call('list_firms', { workspaceId: state.workspaceId }), call('list_materials')]);
     if (!(await gate())) return false;
-    G.recipients = [...firms.map((f) => ({ id: f.id, name: f.name, firm: true, cardId: f.cardId })), ...workers.filter((w) => !w.leftAt).map((w) => ({ id: w.id, name: w.name, cardId: w.cardId, company: w.company }))];
+    G.recipients = [...firms.map((f) => ({ id: f.id, name: f.name, firm: true, cardId: f.cardId, portalCode: f.portalCode, devicesOut: f.devicesOut })), ...workers.filter((w) => !w.leftAt).map((w) => ({ id: w.id, name: w.name, cardId: w.cardId, company: w.company }))];
     G.mats = mats;
     const out = ls.mode === 'out', v = ls.vorgang;
     SR.setHeader(out ? 'Abholcode scannen, Material scannen, unterschreiben lassen' : 'Zurückgebrachte Geräte scannen',
-      `<div class="seg" id="lsMode" role="group" aria-label="Modus"><button data-m="out">Ausgabe</button><button data-m="in">Rücknahme</button></div>`);
+      `<button class="btn primary" id="lsKiosk">${icon('qr', 'sm')}Karten-Kiosk</button><div class="seg" id="lsMode" role="group" aria-label="Modus"><button data-m="out">Ausgabe</button><button data-m="in">Rücknahme</button></div>`);
     const opt = (r) => `<option value="${r.id}" ${r.id === ls.recipientId ? 'selected' : ''}>${esc(r.name)}${r.company ? ` (${esc(r.company)})` : ''}</option>`;
     view().innerHTML = `<div class="scan-workspace">
       <div class="scan-controls" data-reveal>
@@ -517,6 +517,7 @@ window.SR_EXT = (SR) => {
       if (raw) await handleScan(raw, { msg, paint, out });
     });
     $('#lsBook').onclick = () => (out ? G.signHandover() : bookReturn()).catch(SR.fail);
+    const kb = $('#lsKiosk'); if (kb) kb.onclick = () => G.openKiosk().catch(SR.fail);
     inp.focus();
   }
   // Scan-Weiche: Abholcode/Vorgangsnummer → Vorgang · Karte → Empfänger · Geräte-ID → Gerät · Artikel → Menge bestätigen
@@ -540,7 +541,8 @@ window.SR_EXT = (SR) => {
         G.beep(true); return SR.refresh();
       } catch (e) { return msg(String(e), false); }
     }
-    const person = (G.recipients || []).find((r) => r.cardId && (key(r.cardId) === k || key(r.cardId) === swapYZ(k)));
+    const matchCode = (val, k) => val && (key(val) === k || key(val) === swapYZ(k));
+    const person = (G.recipients || []).find((r) => matchCode(r.cardId, k) || matchCode(r.portalCode, k));
     if (person) {
       if (!out) return msg(`Karte ${person.name} – bei der Rücknahme nicht nötig.`, false);
       ls.recipientId = person.id; const s = $('#lsWho'); if (s) s.value = person.id; paint();
@@ -600,7 +602,8 @@ window.SR_EXT = (SR) => {
           ${ls.lines.map((l) => (l.device ? `<tr><td><b class="mono">${esc(l.device.code)}</b></td><td>${esc(l.device.materialName)}</td><td class="mono">${esc(l.device.serial || '')}</td><td>1</td></tr>`
             : `<tr><td><b>${esc(l.name)}</b></td><td>Verbrauchsmaterial</td><td></td><td>${SR.num(l.quantity)} ${esc(l.unit)}</td></tr>`)).join('')}</tbody></table></div>
         <p class="cell-s">${ls.lines.length} Position(en). Ändert sich etwas, muss neu unterschrieben werden.</p>
-        ${fld('hv-name', 'receiver', 'Name des Abholers (freiwillig)', '', 'maxlength="120" autocomplete="off"')}
+        <div class="grid2">${fld('hv-name', 'receiver', 'Name des Abholers (freiwillig)', '', 'maxlength="120" autocomplete="off"')}
+        ${fld('hv-site', 'site', 'Baustellenort (optional)', '', 'maxlength="160" autocomplete="off" placeholder="z. B. Köln Hbf / Gleis 4"')}</div>
         <div class="field"><label>Unterschrift des Abholers</label><canvas id="hvSig" class="sig-pad" width="900" height="260" aria-label="Unterschriftsfeld"></canvas>
           <button type="button" class="btn sm ghost" id="hvClear">Unterschrift löschen</button></div>
         ${rest.length ? `<div class="radio-row"><b>Nicht ausgegeben: ${rest.map((i) => `${i.count - i.issued - (i.materialId ? scannedQty(i.materialId) : 0)}× ${esc(i.name)}`).join(', ')}</b>
@@ -613,7 +616,7 @@ window.SR_EXT = (SR) => {
         busy = true;
         try {
           const b = await call('commit_handover', { workspaceId: state.workspaceId, requestId: v ? v.request.id : null, recipientId: who.id,
-            receiverName: f.receiver, lines, signature: pad.png(), idemKey, closeRest: f.rest === 'close' });
+            receiverName: f.receiver, site: f.site || '', lines, signature: pad.png(), idemKey, closeRest: f.rest === 'close' });
           toast(`Beleg ${b.number}: ${b.lines.length} Position(en) an ${who.name}`);
           resetLager(); G.beep(true); SR.refresh(); G.updateBadges(true);
         } finally { busy = false; }
@@ -632,7 +635,8 @@ window.SR_EXT = (SR) => {
   // Handscanner tippt wie eine Tastatur: Zeichen landen im Scan-Feld, auch wenn es gerade
   // keinen Fokus hat, und lösen keine Tastenkürzel (z. B. „N“) aus.
   document.addEventListener('keydown', (e) => {
-    const inp = state.view === 'lager' && $('#scanIn');
+    const kk = $('#kioskOverlay');
+    const inp = kk ? ($('#kkCardIn', kk) || $('#kkMatIn', kk)) : (state.view === 'lager' && $('#scanIn'));
     if (!inp || $('#modal-root').children.length) return;
     const t = document.activeElement;
     if (t && (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable)) return;
@@ -640,6 +644,249 @@ window.SR_EXT = (SR) => {
     inp.focus();
     e.stopPropagation();
   }, true);
+
+  // ───────────── Karten-Kiosk: Karte scannen → Name & Baustelle → Material scannen → E-Unterschrift ─────────────
+  G.openKiosk = async () => {
+    const loadData = async () => {
+      const [workers, firms, mats] = await Promise.all([SR.loadWorkers(), call('list_firms', { workspaceId: state.workspaceId }), call('list_materials')]);
+      G.recipients = [...firms.map((f) => ({ id: f.id, name: f.name, firm: true, cardId: f.cardId, portalCode: f.portalCode, devicesOut: f.devicesOut })), ...workers.filter((w) => !w.leftAt).map((w) => ({ id: w.id, name: w.name, cardId: w.cardId, company: w.company }))];
+      G.mats = mats;
+    };
+    await loadData();
+    const ks = { step: 'card', recipient: null, receiverName: '', site: '', lines: [], done: null, timer: null };
+    const reset = () => {
+      if (ks.timer) { clearTimeout(ks.timer); ks.timer = null; }
+      Object.assign(ks, { step: 'card', recipient: null, receiverName: '', site: '', lines: [], done: null });
+    };
+    document.getElementById('kioskOverlay')?.remove();
+    const el = document.createElement('div');
+    el.id = 'kioskOverlay';
+    el.className = 'kiosk';
+    document.body.appendChild(el);
+    const close = () => {
+      if (ks.timer) clearTimeout(ks.timer);
+      el.remove();
+      SR.refresh();
+    };
+    const matchCode = (val, k) => val && (key(val) === k || key(val) === swapYZ(k));
+    const STEPS = [['card', '1. Karte'], ['details', '2. Name & Baustelle'], ['scan', '3. Material'], ['sign', '4. Unterschrift']];
+    const render = () => {
+      const idx = STEPS.findIndex(([k]) => k === ks.step);
+      el.innerHTML = `<header class="kiosk-top">
+        <div class="kiosk-brand"><img class="brand-logo" src="assets/logo-icon.png" alt="" /><div><span class="wordmark">STOCKROOM</span><div class="cell-s">Selbstbedienungs-Ausgabe</div></div></div>
+        <ol class="kiosk-steps">${STEPS.map(([k, lbl], i) => `<li class="${k === ks.step ? 'on' : (idx > i || ks.step === 'done') ? 'done' : ''}">${lbl}</li>`).join('')}</ol>
+        <button type="button" class="btn sm ghost" id="kkExit">Kiosk beenden</button>
+      </header>
+      <main class="kiosk-main" id="kkBody"></main>`;
+      $('#kkExit', el).onclick = close;
+      const body = $('#kkBody', el);
+      if (ks.step === 'card') {
+        body.innerHTML = `<section class="panel kiosk-card-box">
+          <img class="kiosk-hero-logo" src="assets/logo-card.png" alt="Stockroom" />
+          <h1>Firmenkarte scannen</h1>
+          <p class="muted">Halten Sie Ihre personalisierte Karte vor den Scanner. Es ist kein Login nötig.</p>
+          <label class="scan-field kiosk-scan-field" for="kkCardIn">${icon('qr')}<input id="kkCardIn" autocomplete="off" spellcheck="false" placeholder="Karte scannen oder Karten-ID eingeben …" /><kbd>Enter ↵</kbd></label>
+          <div id="kkMsg" class="scan-msg" role="status" aria-live="polite"></div>
+        </section>`;
+        const inp = $('#kkCardIn', body);
+        inp.addEventListener('keydown', (e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const raw = inp.value.trim(); inp.value = '';
+          if (!raw) return;
+          const k = key(raw);
+          const rec = (G.recipients || []).find((r) => matchCode(r.cardId, k) || matchCode(r.portalCode, k));
+          if (!rec) {
+            const m = $('#kkMsg', body);
+            m.textContent = `Karte „${raw}“ wurde nicht gefunden. Bitte eine gültige Firmen- oder Mitarbeiterkarte scannen.`;
+            m.className = 'scan-msg bad';
+            G.beep(false);
+            return;
+          }
+          ks.recipient = rec;
+          ks.step = 'details';
+          G.beep(true);
+          render();
+        });
+        inp.focus();
+      } else if (ks.step === 'details') {
+        const r = ks.recipient;
+        body.innerHTML = `<section class="panel kiosk-panel">
+          <div class="kiosk-firm-banner">
+            <div><span class="kicker">${r.firm ? 'Partnerfirma erkannt' : 'Mitarbeiter erkannt'}</span><h2>${esc(r.name)}</h2>
+              <div class="cell-s">${r.cardId ? `Karte <b class="mono">${esc(r.cardId)}</b>` : ''}${r.firm && typeof r.devicesOut === 'number' ? ` · ${r.devicesOut} Gerät${r.devicesOut === 1 ? '' : 'e'} aktuell ausgeliehen` : ''}</div></div>
+            <button type="button" class="btn sm ghost" id="kkBackCard">Andere Karte</button>
+          </div>
+          <form id="kkDetForm" novalidate>
+            <div class="form-error" id="kkDetErr" role="alert"></div>
+            ${fld('kkName', 'receiverName', 'Ihr Name', ks.receiverName, 'required maxlength="120" autocomplete="off" placeholder="Vor- und Nachname"')}
+            ${fld('kkSite', 'site', 'Baustellenort', ks.site, 'required maxlength="160" autocomplete="off" placeholder="z. B. Köln Hbf / Gleis 4"')}
+            <div class="kiosk-actions">
+              <button type="button" class="btn" id="kkCancelDet">Abbrechen</button>
+              <button type="submit" class="btn primary">Weiter → Materialien scannen</button>
+            </div>
+          </form>
+        </section>`;
+        $('#kkBackCard', body).onclick = $('#kkCancelDet', body).onclick = () => { reset(); render(); };
+        $('#kkDetForm', body).onsubmit = (e) => {
+          e.preventDefault();
+          const name = $('#kkName', body).value.trim(), site = $('#kkSite', body).value.trim();
+          const err = $('#kkDetErr', body);
+          if (!name) { err.textContent = 'Bitte geben Sie Ihren Namen ein.'; err.classList.add('show'); $('#kkName', body).focus(); return; }
+          if (!site) { err.textContent = 'Bitte geben Sie den Baustellenort ein.'; err.classList.add('show'); $('#kkSite', body).focus(); return; }
+          ks.receiverName = name;
+          ks.site = site;
+          ks.step = 'scan';
+          render();
+        };
+        $('#kkName', body).focus();
+      } else if (ks.step === 'scan') {
+        const r = ks.recipient;
+        body.innerHTML = `<div class="kiosk-scan-wrap">
+          <div class="panel kiosk-summary-bar">
+            <div><b>${esc(r.name)}</b> · ${esc(ks.receiverName)} · <span class="muted">Baustelle:</span> <b>${esc(ks.site)}</b></div>
+            <button type="button" class="btn sm ghost" id="kkEditDet">Daten ändern</button>
+          </div>
+          <section class="scan-entry">
+            <label class="scan-label" for="kkMatIn">Materialien & Geräte scannen</label>
+            <label class="scan-field" for="kkMatIn">${icon('qr')}<input id="kkMatIn" autocomplete="off" spellcheck="false" placeholder="Material- oder Geräte-QR-Code scannen …" /><kbd>Enter ↵</kbd></label>
+            <p class="scan-hint">Scannen Sie nacheinander alle Geräte oder Materialien, die Sie mitnehmen möchten.</p>
+          </section>
+          <div id="kkScanMsg" class="scan-msg" role="status" aria-live="polite"></div>
+          <section class="panel scan-list">
+            <div class="scan-list-head"><h2>Gescannte Materialien</h2><span id="kkCount" class="scan-count"></span></div>
+            <div class="scan-empty" id="kkEmpty">${icon('box')}<span>Noch keine Materialien gescannt.</span></div>
+            <div class="table-wrap scan-table" id="kkTable" hidden><table><thead><tr><th>Geräte-ID / Artikel</th><th>Art</th><th>TÜV</th><th>Menge</th><th></th></tr></thead><tbody id="kkTbody"></tbody></table></div>
+            <div class="scan-foot">
+              <button type="button" class="btn" id="kkAbort">Abbrechen</button>
+              <button type="button" class="btn primary" id="kkToSign" disabled>Weiter zur E-Unterschrift</button>
+            </div>
+          </section>
+        </div>`;
+        const msg = (text, good) => { const m = $('#kkScanMsg', body); m.textContent = text; m.className = `scan-msg ${good ? 'ok' : 'bad'}`; G.beep(good); };
+        const paint = () => {
+          $('#kkTbody', body).innerHTML = ks.lines.map((l, i) => l.device
+            ? `<tr><td><b class="mono">${esc(l.device.code)}</b>${l.device.serial ? `<div class="cell-s mono">SN ${esc(l.device.serial)}</div>` : ''}</td><td>${esc(l.device.materialName)}</td><td class="nw">${G.tuevCell(l.device)}</td><td>1</td><td class="scan-drop"><button type="button" class="icon-btn" data-kdrop="${i}" title="Entfernen">${icon('x')}</button></td></tr>`
+            : `<tr><td><b>${esc(l.name)}</b><div class="cell-s">Verbrauchsmaterial</div></td><td></td><td></td><td class="nw">${SR.num(l.quantity)} ${esc(l.unit)}</td><td class="scan-drop"><button type="button" class="icon-btn" data-kdrop="${i}" title="Entfernen">${icon('x')}</button></td></tr>`).join('');
+          const n = ks.lines.length;
+          $('#kkToSign', body).disabled = !n;
+          $('#kkCount', body).textContent = n === 1 ? '1 Position' : `${n} Positionen`;
+          $('#kkEmpty', body).hidden = n > 0;
+          $('#kkTable', body).hidden = n === 0;
+        };
+        const askQty = (m) => SR.modal({
+          title: m.name, subtitle: `Auf Lager: ${SR.num(m.quantity)} ${esc(m.unit)}`, direct: true, submit: 'Menge übernehmen',
+          body: fld('kcq', 'q', `Menge (${esc(m.unit)})`, '1', 'type="number" min="0.001" step="any" required'),
+          onSubmit: async (v) => {
+            const q = Number(String(v.q).replace(',', '.'));
+            if (!(q > 0)) throw 'Bitte eine Menge größer 0 eingeben.';
+            if (q > m.quantity + 1e-9) throw `Nur noch ${SR.num(m.quantity)} ${m.unit} auf Lager.`;
+            const old = ks.lines.find((l) => !l.device && l.materialId === m.id);
+            if (old) old.quantity = q; else ks.lines.push({ materialId: m.id, name: m.name, unit: m.unit, quantity: q });
+            paint(); msg(`${SR.num(q)} ${m.unit} ${m.name}`, true);
+            setTimeout(() => { const i = $('#kkMatIn', body); if (i) i.focus(); }, 250);
+          },
+        });
+        $('#kkTbody', body).onclick = (e) => { const b = e.target.closest('[data-kdrop]'); if (b) { ks.lines.splice(Number(b.dataset.kdrop), 1); paint(); $('#kkMatIn', body).focus(); } };
+        $('#kkEditDet', body).onclick = () => { ks.step = 'details'; render(); };
+        $('#kkAbort', body).onclick = () => { reset(); render(); };
+        $('#kkToSign', body).onclick = () => { if (ks.lines.length) { ks.step = 'sign'; render(); } };
+        const inp = $('#kkMatIn', body);
+        inp.addEventListener('keydown', async (e) => {
+          if (e.key !== 'Enter') return;
+          e.preventDefault();
+          const raw = inp.value.trim(); inp.value = '';
+          if (!raw) return;
+          const k = key(raw);
+          if (/^SRM[0-9A-F]{16}$/.test(k)) {
+            const m = (G.mats || []).find((x) => x.qrCode === k);
+            if (m) {
+              if (m.devices) return msg('Bitte das Etikett des Einzelgeräts scannen.', false);
+              return askQty(m);
+            }
+          }
+          let d = null;
+          try { d = await call('scan_device', { code: raw }); } catch (err) {
+            const m = (G.mats || []).find((x) => key(x.name) === k && !x.devices);
+            if (m) return askQty(m);
+            return msg(String(err), false);
+          }
+          if (ks.lines.some((l) => l.device && l.device.id === d.id)) return msg(`${d.code} wurde bereits gescannt.`, false);
+          const st = (G.DST[d.status] || {}).label || d.status;
+          if (d.status !== 'available') return msg(`${d.code} nicht verfügbar: ${st}${d.holderName ? ` (${d.holderName})` : ''}.`, false);
+          const t = G.tuev(d);
+          if (t.k === 'over') return msg(`${d.code} gesperrt: TÜV ${t.text}.`, false);
+          ks.lines.push({ device: d, materialId: d.materialId });
+          paint();
+          msg(`${d.code} · ${d.materialName}${t.k === 'soon' ? ` – TÜV ${t.text}` : ''}`, true);
+        });
+        paint();
+        inp.focus();
+      } else if (ks.step === 'sign') {
+        const r = ks.recipient;
+        const idemKey = (crypto.randomUUID && crypto.randomUUID()) || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        body.innerHTML = `<section class="panel kiosk-panel kiosk-sign-panel">
+          <div class="kiosk-firm-banner">
+            <div><span class="kicker">Übergabe bestätigen</span><h2>${esc(r.name)}</h2>
+              <div class="cell-s">Abholer: <b>${esc(ks.receiverName)}</b> · Baustellenort: <b>${esc(ks.site)}</b></div></div>
+          </div>
+          <div class="table-wrap"><table class="hand-list"><thead><tr><th>Geräte-ID / Artikel</th><th>Bezeichnung</th><th>Menge</th></tr></thead><tbody>
+            ${ks.lines.map((l) => l.device ? `<tr><td><b class="mono">${esc(l.device.code)}</b></td><td>${esc(l.device.materialName)}</td><td>1</td></tr>`
+              : `<tr><td><b>${esc(l.name)}</b></td><td>Verbrauchsmaterial</td><td>${SR.num(l.quantity)} ${esc(l.unit)}</td></tr>`).join('')}</tbody></table></div>
+          <div class="form-error" id="kkSignErr" role="alert"></div>
+          <div class="field"><label>E-Unterschrift (${esc(ks.receiverName)})</label>
+            <canvas id="kkSig" class="sig-pad" width="900" height="260" aria-label="Unterschriftsfeld"></canvas>
+            <button type="button" class="btn sm ghost" id="kkClear">Unterschrift löschen</button></div>
+          <div class="kiosk-actions">
+            <button type="button" class="btn" id="kkBackScan">← Zurück zum Scannen</button>
+            <button type="button" class="btn primary" id="kkFinish">Unterschrift bestätigen & abschließen</button>
+          </div>
+        </section>`;
+        const pad = window.StockroomSignature($('#kkSig', body), $('#kkClear', body));
+        let busy = false;
+        $('#kkBackScan', body).onclick = () => { if (!busy) { ks.step = 'scan'; render(); } };
+        $('#kkFinish', body).onclick = async () => {
+          if (busy) return;
+          const err = $('#kkSignErr', body);
+          err.classList.remove('show');
+          if (pad.isEmpty()) { err.textContent = 'Bitte zuerst unterschreiben.'; err.classList.add('show'); return; }
+          busy = true;
+          $('#kkFinish', body).disabled = true;
+          try {
+            const lines = ks.lines.map((l) => (l.device ? { deviceId: l.device.id } : { materialId: l.materialId, quantity: l.quantity }));
+            const b = await call('commit_handover', {
+              workspaceId: state.workspaceId, requestId: null, recipientId: r.id,
+              receiverName: ks.receiverName, site: ks.site, lines, signature: pad.png(), idemKey, closeRest: false,
+            });
+            ks.done = { number: b.number, count: b.lines.length, firm: r.name, receiverName: ks.receiverName, site: ks.site };
+            ks.step = 'done';
+            G.beep(true);
+            await loadData();
+            G.updateBadges(true);
+            render();
+            ks.timer = setTimeout(() => { reset(); render(); }, 4500);
+          } catch (e) {
+            busy = false;
+            $('#kkFinish', body).disabled = false;
+            err.textContent = String(e);
+            err.classList.add('show');
+            G.beep(false);
+          }
+        };
+      } else if (ks.step === 'done') {
+        const d = ks.done;
+        body.innerHTML = `<section class="panel kiosk-card-box kiosk-done">
+          <div class="kiosk-check">✓</div>
+          <h1>Abholung abgeschlossen</h1>
+          <p>Beleg <b class="mono">${esc(d.number)}</b> · ${d.count} Position${d.count === 1 ? '' : 'en'} gebucht für <b>${esc(d.firm)}</b></p>
+          <p class="cell-s">Abholer: ${esc(d.receiverName)} · Baustelle: ${esc(d.site)}</p>
+          <button type="button" class="btn primary" id="kkNext">Nächste Karte scannen</button>
+        </section>`;
+        $('#kkNext', body).onclick = () => { reset(); render(); };
+      }
+    };
+    render();
+  };
   SR.VIEWS.lager = { title: 'Lager-Scan', render: renderLager };
 
   // ───────────── Anforderungen (Vorgänge) ─────────────
@@ -705,7 +952,7 @@ window.SR_EXT = (SR) => {
     SR.modal({
       title: `Belege zu ${r.number}`, subtitle: esc(r.company), wide: true, direct: true, hideFooter: true,
       body: v.belege.map((b) => `<div class="beleg"><div class="req-head"><div><b class="mono">${esc(b.number)}</b> · ${b.kind === 'out' ? 'Ausgabe' : 'Rücknahme'}
-          <div class="cell-s">${esc(b.createdAt.slice(0, 16))} · ${esc(b.recipient || '')}${b.receiverName ? ` · abgeholt von ${esc(b.receiverName)}` : ''}${b.clerk ? ` · Lager: ${esc(b.clerk)}` : ''}</div></div>
+          <div class="cell-s">${esc(b.createdAt.slice(0, 16))} · ${esc(b.recipient || '')}${b.receiverName ? ` · abgeholt von ${esc(b.receiverName)}` : ''}${b.site ? ` · Baustelle: ${esc(b.site)}` : ''}${b.clerk ? ` · Lager: ${esc(b.clerk)}` : ''}</div></div>
           ${b.hasSignature ? `<button type="button" class="btn sm ghost" data-bsig="${b.id}">Unterschrift</button>` : ''}</div>
         <ul class="beleg-lines">${b.lines.map((l) => `<li>${l.deviceCode ? `<b class="mono">${esc(l.deviceCode)}</b> ` : ''}${esc(l.label)}${l.condition ? ` · ${esc(l.condition)}` : ''}</li>`).join('')}</ul>
         <div data-bsigbox="${b.id}"></div></div>`).join('') || '<p class="muted">Noch keine Belege.</p>',
@@ -717,6 +964,37 @@ window.SR_EXT = (SR) => {
     });
   };
 
+  // Firmen-Ausweiskarten drucken (Scheckkartenformat 85,6 × 54 mm mit Stockroom-Logo + QR-Code)
+  async function printFirmCards(firms) {
+    const valid = firms.filter((f) => (f.cardId || f.portalCode || '').trim());
+    if (!valid.length) return toast('Keine Karten-ID zum Drucken vorhanden.', { err: true });
+    const codes = valid.map((f) => (f.cardId || f.portalCode).trim());
+    const svgs = await call('qr_svgs', { texts: codes });
+    const box = document.createElement('div');
+    box.id = 'printCards';
+    box.innerHTML = valid.map((f, i) => `<article class="firm-card">
+      <div class="fc-left">
+        <img class="fc-logo" src="assets/logo-card.png" alt="Stockroom" />
+        <div class="fc-meta">
+          <span class="fc-kicker">LAGER-AUSWEISKARTE</span>
+          <b class="fc-name">${esc(f.name)}</b>
+          <span class="fc-id mono">${esc(codes[i])}</span>
+        </div>
+      </div>
+      <div class="fc-qr">${svgs[i]}</div>
+    </article>`).join('');
+    document.getElementById('printCards')?.remove();
+    document.body.appendChild(box);
+    document.body.classList.add('printing-cards');
+    const done = () => {
+      box.remove();
+      if (!document.getElementById('printCards')) document.body.classList.remove('printing-cards');
+      window.removeEventListener('afterprint', done);
+    };
+    window.addEventListener('afterprint', done);
+    try { window.print(); } catch (e) { done(); throw e; }
+  }
+
   // Partnerfirmen: Name, Karten-ID, eigener Link-Code (jede Firma sieht nur ihre Vorgänge)
   G.firmsPanel = async () => {
     const firms = await call('list_firms', { workspaceId: state.workspaceId });
@@ -725,14 +1003,25 @@ window.SR_EXT = (SR) => {
       subtitle: 'Jede Firma fragt mit ihrem eigenen Code an und sieht nur ihre eigenen Vorgänge.',
       body: `<div class="table-wrap"><table><thead><tr><th>Firma</th><th>Link-Code</th><th>Offen</th><th>Geräte draußen</th><th></th></tr></thead><tbody>
         ${firms.map((f) => `<tr><td><b>${esc(f.name)}</b>${f.cardId ? `<div class="cell-s mono">${esc(f.cardId)}</div>` : ''}</td><td class="mono">${esc(f.portalCode)}</td>
-          <td>${f.openRequests}</td><td>${f.devicesOut}</td><td class="actions"><button type="button" class="btn sm ghost" data-fcode="${f.id}">Neuer Code</button></td></tr>`).join('')
+          <td>${f.openRequests}</td><td>${f.devicesOut}</td><td class="actions"><button type="button" class="btn sm" data-fcard="${f.id}">Karte drucken</button><button type="button" class="btn sm ghost" data-fcode="${f.id}">Neuer Code</button></td></tr>`).join('')
           || '<tr><td colspan="5"><div class="empty-sm">Noch keine Partnerfirma.</div></td></tr>'}</tbody></table></div>
+        ${firms.length > 1 ? '<div class="label-tools"><button type="button" class="btn sm" id="firmsPrintAll">Alle Firmenkarten drucken</button></div>' : ''}
         <div class="grid2">${fld('fm-n', 'name', 'Neue Partnerfirma', '', 'maxlength="120" placeholder="z. B. Firma A GmbH"')}${fld('fm-c', 'cardId', 'Karten-ID (optional)', '', 'maxlength="40" placeholder="z. B. FA-0001"')}</div>`,
-      onOpen: (form) => form.addEventListener('click', async (e) => {
-        const b = e.target.closest('[data-fcode]'); if (!b) return;
-        if (!(await SR.confirmDialog('Neuen Code erzeugen?', 'Der bisherige Code dieser Firma wird sofort ungültig.', 'Neuer Code'))) return;
-        try { const c = await call('firm_new_code', { id: Number(b.dataset.fcode) }); b.closest('tr').children[1].textContent = c; } catch (err) { SR.fail(err); }
-      }),
+      onOpen: (form) => {
+        const allBtn = $('#firmsPrintAll', form);
+        if (allBtn) allBtn.onclick = () => printFirmCards(firms).catch(SR.fail);
+        form.addEventListener('click', async (e) => {
+          const pc = e.target.closest('[data-fcard]');
+          if (pc) {
+            const f = firms.find((x) => x.id === Number(pc.dataset.fcard));
+            if (f) printFirmCards([f]).catch(SR.fail);
+            return;
+          }
+          const b = e.target.closest('[data-fcode]'); if (!b) return;
+          if (!(await SR.confirmDialog('Neuen Code erzeugen?', 'Der bisherige Code dieser Firma wird sofort ungültig.', 'Neuer Code'))) return;
+          try { const c = await call('firm_new_code', { id: Number(b.dataset.fcode) }); b.closest('tr').children[1].textContent = c; } catch (err) { SR.fail(err); }
+        });
+      },
       onSubmit: async (v) => {
         if (!v.name.trim()) throw 'Bitte den Namen der Firma eingeben.';
         await call('save_firm', { workspaceId: state.workspaceId, id: null, name: v.name, cardId: v.cardId });
@@ -792,7 +1081,7 @@ window.SR_EXT = (SR) => {
     const [svg] = await call('qr_svgs', { texts: [res.pickupCode] });
     SR.modal({
       title: 'Anfrage angekommen', direct: true, submit: 'Fertig',
-      body: `<div class="pickup"><div class="pickup-qr">${svg}</div><div><p>Firma <b>${esc(firm)}</b></p>
+      body: `<div class="pickup"><div class="pickup-qr">${svg}</div><div class="pickup-info"><img class="pickup-logo" src="assets/logo-card.png" alt="Stockroom"><p>Firma <b>${esc(firm)}</b></p>
         <p>Vorgangsnummer<br><b class="mono big-num">${esc(res.number)}</b></p><p>Abholcode<br><b class="mono">${esc(res.pickupCode)}</b></p>
         <p class="cell-s">Diesen QR-Code bei der Abholung im Lager zeigen (Foto genügt).</p></div></div>`,
     });

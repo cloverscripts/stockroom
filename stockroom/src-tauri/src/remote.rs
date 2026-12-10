@@ -216,6 +216,25 @@ fn dispatch_remote(app: &AppHandle, cmd: &str, a: &Value) -> Result<Value> {
             to(crate::vorgang::portal_submit(st(), gs(a, "code")?, items, os(a, "personName"), os(a, "note"), os(a, "signature"))?)
         }
         "list_firms" => to(crate::vorgang::list_firms(st(), gi(a, "workspaceId")?)?),
+        "open_vorgang" => to(crate::vorgang::open_vorgang(st(), gi(a, "workspaceId")?, gs(a, "reference")?)?),
+        "commit_handover" => {
+            let lines = serde_json::from_value(a.get("lines").cloned().unwrap_or(Value::Null))
+                .map_err(|e| AppError::Invalid(format!("Ungültige Positionen: {e}")))?;
+            to(crate::vorgang::commit_handover(
+                st(), gi(a, "workspaceId")?, oi(a, "requestId"), gi(a, "recipientId")?, os(a, "receiverName"),
+                lines, gs(a, "signature")?, gs(a, "idemKey")?, a.get("closeRest").and_then(|v| v.as_bool()),
+                os(a, "note"), os(a, "site"),
+            )?)
+        }
+        "return_devices" => {
+            let ids = serde_json::from_value(a.get("deviceIds").cloned().unwrap_or(Value::Null))
+                .map_err(|e| AppError::Invalid(format!("Ungültige Geräte: {e}")))?;
+            to(crate::devices::return_devices(
+                st(), gi(a, "workspaceId")?, ids, a.get("defect").and_then(|v| v.as_bool()), os(a, "note"),
+            )?)
+        }
+        "beleg_signature" => to(crate::vorgang::beleg_signature(st(), gi(a, "id")?)?),
+        "device_belege" => to(crate::vorgang::device_belege(st(), gi(a, "workspaceId")?, gi(a, "deviceId")?)?),
         "qr_svgs" => {
             let texts = serde_json::from_value(a.get("texts").cloned().unwrap_or(Value::Null)).map_err(|e| AppError::Invalid(e.to_string()))?;
             to(crate::devices::qr_svgs(st(), texts)?)

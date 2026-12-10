@@ -378,5 +378,13 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 15 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE handovers ADD COLUMN site TEXT NOT NULL DEFAULT '';
+             PRAGMA user_version = 15;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }

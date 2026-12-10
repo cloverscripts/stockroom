@@ -140,6 +140,7 @@ pub struct Beleg {
     request_id: Option<i64>,
     recipient: Option<String>,
     receiver_name: String,
+    site: String,
     clerk: String,
     note: String,
     created_at: String,
@@ -149,14 +150,14 @@ pub struct Beleg {
 
 fn beleg_where(conn: &Connection, filter: &str, arg: i64) -> Result<Vec<Beleg>> {
     let mut stmt = conn.prepare(&format!(
-        "SELECT h.id, h.number, h.kind, h.request_id, w.name, h.receiver_name, h.clerk, h.note, h.created_at, h.signature <> ''
+        "SELECT h.id, h.number, h.kind, h.request_id, w.name, h.receiver_name, h.site, h.clerk, h.note, h.created_at, h.signature <> ''
            FROM handovers h LEFT JOIN workers w ON w.id = h.worker_id WHERE {filter} ORDER BY h.id"
     ))?;
     let mut out: Vec<Beleg> = stmt
         .query_map([arg], |r| {
             Ok(Beleg {
                 id: r.get(0)?, number: r.get(1)?, kind: r.get(2)?, request_id: r.get(3)?, recipient: r.get(4)?,
-                receiver_name: r.get(5)?, clerk: r.get(6)?, note: r.get(7)?, created_at: r.get(8)?, has_signature: r.get(9)?,
+                receiver_name: r.get(5)?, site: r.get(6)?, clerk: r.get(7)?, note: r.get(8)?, created_at: r.get(9)?, has_signature: r.get(10)?,
                 lines: Vec::new(),
             })
         })?
@@ -299,6 +300,7 @@ pub fn commit_handover(
     idem_key: String,
     close_rest: Option<bool>,
     note: Option<String>,
+    site: Option<String>,
 ) -> Result<Beleg> {
     let key = idem_key.trim().to_string();
     if key.len() < 8 || key.len() > 100 {
@@ -317,6 +319,7 @@ pub fn commit_handover(
     check_signature(&signature)?;
     let receiver = receiver_name.unwrap_or_default().trim().chars().take(120).collect::<String>();
     let note = note.unwrap_or_default().trim().chars().take(300).collect::<String>();
+    let site = site.unwrap_or_default().trim().chars().take(160).collect::<String>();
     let (who, wws, left): (String, i64, Option<String>) = tx
         .query_row("SELECT name, workspace_id, left_at FROM workers WHERE id = ?1", [recipient_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .optional()?
@@ -349,7 +352,11 @@ pub fn commit_handover(
         return invalid("Bitte zuerst Material scannen.");
     }
     let today = crate::devices::today(&tx)?;
-    let text = if receiver.is_empty() { note.clone() } else if note.is_empty() { format!("abgeholt von {receiver}") } else { format!("abgeholt von {receiver} – {note}") };
+    let mut parts: Vec<String> = Vec::new();
+    if !receiver.is_empty() { parts.push(format!("abgeholt von {receiver}")); }
+    if !site.is_empty() { parts.push(format!("Baustelle: {site}")); }
+    if !note.is_empty() { parts.push(note.clone()); }
+    let text = parts.join(" · ");
     let mut booked: Vec<Booked> = Vec::new();
     for l in &lines {
         booked.push(match (l.device_id, l.material_id) {
@@ -361,9 +368,9 @@ pub fn commit_handover(
     let hash: String = booked.iter().map(|b| match b.1 { Some(d) => format!("D{d}"), None => format!("M{}x{}", b.0, b.3) }).collect::<Vec<_>>().join(",");
     let number = beleg_number(&tx, req.as_ref().map(|(i, n)| (*i, n.as_str())), "B")?;
     tx.execute(
-        "INSERT INTO handovers (workspace_id, request_id, kind, number, worker_id, receiver_name, signature, lines_hash, idem_key, clerk, note)
-         VALUES (?1, ?2, 'out', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![workspace_id, request_id, number, recipient_id, receiver, signature, hash, key, clerk_name(&tx, s.user_id), note],
+        "INSERT INTO handovers (workspace_id, request_id, kind, number, worker_id, receiver_name, site, signature, lines_hash, idem_key, clerk, note)
+         VALUES (?1, ?2, 'out', ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![workspace_id, request_id, number, recipient_id, receiver, site, signature, hash, key, clerk_name(&tx, s.user_id), note],
     )?;
     let hid = tx.last_insert_rowid();
     let mut mats = Vec::new();
